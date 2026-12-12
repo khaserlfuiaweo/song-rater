@@ -8,6 +8,13 @@
 //   ratelimit  Spotify says slow down (429)
 //   rotate     refresh tokens can only be used once
 (() => {
+  // Keep test data apart from the real app's: both run on the same site, so they share localStorage.
+  // Every "showdown.*" key the app reads or writes here becomes "test:showdown.*".
+  const SP = Storage.prototype, get = SP.getItem, set = SP.setItem, del = SP.removeItem;
+  const mapKey = k => String(k).startsWith('showdown.') ? 'test:' + k : k;
+  SP.getItem = function(k){ return get.call(this, mapKey(k)); };
+  SP.setItem = function(k, v){ return set.call(this, mapKey(k), v); };
+  SP.removeItem = function(k){ return del.call(this, mapKey(k)); };
   // Log in with a fake token, so the test page skips the real Spotify login.
   if (!localStorage.getItem('showdown.token')) localStorage.setItem('showdown.token', JSON.stringify({access:'good0', refresh:'r0', exp:Date.now() + 3e6}));
   addEventListener('DOMContentLoaded', () => {
@@ -18,7 +25,7 @@
       '</select><button id="mockReset" style="all:revert;font:inherit;cursor:pointer">Reset test data</button>';
     document.body.append(box);
     box.querySelector('#mockSc').onchange = e => { localStorage.setItem('mock.scenario', e.target.value); location.reload(); };
-    box.querySelector('#mockReset').onclick = () => { Object.keys(localStorage).filter(k => k.startsWith('showdown.')).forEach(k => localStorage.removeItem(k)); location.reload(); };
+    box.querySelector('#mockReset').onclick = () => { Object.keys(localStorage).filter(k => k.startsWith('test:showdown.')).forEach(k => localStorage.removeItem(k)); location.reload(); };
   });
   const sc = () => localStorage.getItem('mock.scenario') || 'normal';
   window.__calls = []; window.__refreshes = 0;
