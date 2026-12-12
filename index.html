@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Song showdown</title>
-<meta name="description" content="Rank your Spotify songs and albums by picking the better of two, again and again.">
+<meta name="description" content="Rank your Spotify songs by picking the better of two. Each song finds its spot in a handful of picks.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
@@ -12,30 +12,27 @@
 <body>
 <header><div class="wrap top">
   <h1>Song showdown</h1>
-  <div class="hright">
-    <div class="seg" role="group" aria-label="What to rank" id="seg" hidden>
-      <button id="mTrack" aria-pressed="true">Songs</button>
-      <button id="mAlbum" aria-pressed="false">Albums</button>
-    </div>
-    <span id="who" class="who"></span>
-  </div>
+  <span id="who" class="who"></span>
 </div></header>
 
-<div class="stage"><div class="wrap" id="stage">
-  <div class="empty"><h2>Loading…</h2></div>
+<div class="stage"><div class="wrap">
+  <div id="stage"><div class="empty"><h2>Loading…</h2></div></div>
+  <div class="player" id="player"></div>
+  <div id="stageFoot"></div>
 </div></div>
 
 <div class="wrap" id="app" hidden><main>
   <section>
     <h3 id="rkTitle">Your ranking</h3>
     <p class="sub" id="rkSub"></p>
-    <div class="tools"><input id="filter" type="search" placeholder="Filter the list" aria-label="Filter the ranking"></div>
+    <div class="tools"><input id="filter" type="search" placeholder="Filter the list" aria-label="Filter the ranking"><button id="dcheck" hidden>Double-check the order</button></div>
     <ol class="rank" id="rank"></ol>
+    <details class="wait" id="waitBox" hidden><summary id="waitSum"></summary><ol class="rank" id="wait"></ol></details>
   </section>
   <aside>
-    <div class="panel">
-      <h3>Add music</h3>
-      <p class="sub">Straight from your Spotify account.</p>
+    <div class="panel" id="panel">
+      <h3>Add songs</h3>
+      <p class="sub">Straight from your Spotify account. New songs wait in line, then get ranked one at a time.</p>
       <div class="presets" id="presets"></div>
       <form class="tools" id="sform">
         <input id="q" type="search" placeholder="Search Spotify" aria-label="Search Spotify">
@@ -47,13 +44,15 @@
         <button id="copy">Copy ranking</button>
         <button id="export">Back up</button>
         <button id="restore">Restore</button><input id="import" type="file" accept=".json,application/json" hidden>
-        <button id="reset">Reset scores</button>
+        <button id="rerank">Re-rank all</button>
         <button id="clear">Remove all</button>
       </div>
       <p class="note">Your rankings are saved in this browser. Use Back up to move them to another device.</p>
     </div>
   </aside>
 </main></div>
+
+<div class="snack" id="snack" role="status" aria-live="polite"></div>
 
 <footer class="wrap"><p>Music data and artwork from Spotify. Not affiliated with Spotify.</p></footer>
 

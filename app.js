@@ -27,7 +27,7 @@ async function login(){
     code_challenge_method:'S256', code_challenge:challenge, redirect_uri:REDIRECT, state});
   location.href = 'https://accounts.spotify.com/authorize?' + p;
 }
-function logout(){ TOK = null; store.del('showdown.token'); ME = null; S = null; pair = null; results = []; for (const k in pages) delete pages[k]; }
+function logout(){ TOK = null; store.del('showdown.token'); ME = null; S = null; pair = null; results = []; H = []; lastPlaced = null; for (const k in pages) delete pages[k]; }
 
 class NetError extends Error {}
 class AuthError extends Error {}
@@ -74,13 +74,11 @@ async function api(path, retry = true){
   return r.status === 204 ? null : r.json();
 }
 
-/* ================= Spotify data → items ================= */
+/* ================= Spotify data → songs ================= */
 const pickImg = imgs => { const s = (imgs || []).slice().sort((a,b) => (a.width||0) - (b.width||0)); return safeUrl((s.find(i => (i.width||0) >= 280) || s[s.length-1] || {}).url); };
 const names = arr => (arr || []).map(a => a.name).join(', ');
 const fromTrack = t => t && t.id && t.type !== 'episode' ? {id:t.id, name:t.name, artists:names(t.artists), album:t.album?.name || '',
   albumId:t.album?.id || '', img:pickImg(t.album?.images), url:safeUrl(t.external_urls?.spotify)} : null;
-const fromAlbum = a => a && a.id ? {id:a.id, name:a.name, artists:names(a.artists), img:pickImg(a.images),
-  url:safeUrl(a.external_urls?.spotify), year:(a.release_date || '').slice(0,4)} : null;
 
 const pages = {};   // offset per paged source
 const top = range => api(`/me/top/tracks?time_range=${range}&limit=50`).then(j => j.items);
@@ -90,119 +88,218 @@ const paged = async (key, path, map) => {
   pages[key] = j.next ? o + 50 : 0;
   return {list:j.items.map(map), note:`${o+1}–${o+j.items.length} of ${j.total}.` + (j.next ? ' Click again for the next 50.' : ' That’s all of them.')};
 };
-const SOURCES = {
-  track: [
-    {label:'Top songs · last month', run:() => top('short_term').then(l => l.map(fromTrack))},
-    {label:'Top songs · 6 months',   run:() => top('medium_term').then(l => l.map(fromTrack))},
-    {label:'Top songs · all time',   run:() => top('long_term').then(l => l.map(fromTrack))},
-    {label:'Liked songs', key:'liked', run:() => paged('liked', '/me/tracks', x => fromTrack(x.track))},
-    {label:'Recently played',        run:() => api('/me/player/recently-played?limit=50').then(j => j.items.map(x => fromTrack(x.track)))}
-  ],
-  album: [
-    {label:'Saved albums', key:'albums', run:() => paged('albums', '/me/albums', x => fromAlbum(x.album))},
-    {label:'Albums from my top songs',  run:() => Promise.all(['short_term','medium_term','long_term'].map(top)).then(a => a.flat().map(t => fromAlbum(t.album)))},
-    {label:'Albums from recently played', run:() => api('/me/player/recently-played?limit=50').then(j => j.items.map(x => fromAlbum(x.track?.album)))},
-    {label:'Albums from my ranked songs', run:async () => Object.values(S.track.items).filter(t => t.albumId).map(t => ({id:t.albumId, name:t.album, artists:t.artists, img:t.img, url:'https://open.spotify.com/album/' + t.albumId}))}
-  ]
-};
+const SOURCES = [
+  {label:'Top songs · last month', run:() => top('short_term').then(l => l.map(fromTrack))},
+  {label:'Top songs · 6 months',   run:() => top('medium_term').then(l => l.map(fromTrack))},
+  {label:'Top songs · all time',   run:() => top('long_term').then(l => l.map(fromTrack))},
+  {label:'Liked songs', key:'liked', run:() => paged('liked', '/me/tracks', x => fromTrack(x.track))},
+  {label:'Recently played',        run:() => api('/me/player/recently-played?limit=50').then(j => j.items.map(x => fromTrack(x.track)))}
+];
 const uniq = list => { const seen = new Set(); return list.filter(x => x && x.name && !seen.has(x.id) && seen.add(x.id)); };
 
-/* ================= state ================= */
-const blank = () => ({items:{}, hist:[], count:0});
-let ME = null, S = null, KEY = '', pair = null, lastPair = '', results = [], confirmClear = 0;
-const P = () => S[S.mode];
-const list = () => Object.values(P().items);
+/* ================= state =================
+   S.order  ranked song ids, best first
+   S.queue  song ids waiting to be ranked
+   S.job    the song being ranked now: it belongs somewhere between order[lo] and order[hi],
+            and is being compared with order[mid] (binary insertion)
+   S.check  a double-check pass: compares neighbours order[i] and order[i+1]; f is how far it got */
+const blank = () => ({v:3, items:{}, order:[], queue:[], job:null, check:null, picks:0});
+let ME = null, S = null, KEY = '', pair = null, results = [], H = [], lastPlaced = null, busy = false;
+
 // Rebuild state from untrusted JSON (localStorage or a backup file), dropping anything malformed.
-function clean(j, keepHist){
-  if (!j || j.v !== 2) throw new Error('not a backup');
-  const out = {v:2, mode:j.mode === 'album' ? 'album' : 'track'};
-  const num = (x, d) => Number.isFinite(x) ? x : d, cnt = x => Math.max(0, Math.floor(num(x, 0)));
-  for (const m of ['track','album']) {
-    const src = j[m] || {}, items = {};
-    for (const x of Object.values(src.items || {})) {
-      if (!x || typeof x.id !== 'string' || !x.id || typeof x.name !== 'string') continue;
-      items[x.id] = {id:x.id, name:x.name, artists:String(x.artists || ''), album:String(x.album || ''), albumId:String(x.albumId || ''),
-        img:safeUrl(x.img), url:safeUrl(x.url), year:String(x.year || ''), r:num(x.r, 1500), n:cnt(x.n), w:cnt(x.w), l:cnt(x.l)};
-    }
-    const hist = keepHist && Array.isArray(src.hist) ? src.hist.filter(h => h && items[h.a] && items[h.b] && Number.isFinite(h.ra) && Number.isFinite(h.rb)) : [];
-    out[m] = {items, hist, count:cnt(src.count)};
+function clean(j){
+  if (!j || typeof j !== 'object') throw new Error('not a backup');
+  const ok = x => x && typeof x.id === 'string' && x.id && typeof x.name === 'string';
+  if (j.v === 2) {
+    // The older Elo version: songs it had compared become the starting order, the rest wait.
+    const src = Object.values(j.track?.items || {}).filter(ok), r = x => Number.isFinite(x.r) ? x.r : 1500, seen = x => Number.isFinite(x.n) && x.n > 0;
+    j = {v:3, items:Object.fromEntries(src.map(x => [x.id, x])), order:src.filter(seen).sort((a,b) => r(b) - r(a)).map(x => x.id),
+      queue:src.filter(x => !seen(x)).map(x => x.id), picks:j.track?.count};
   }
+  if (j.v !== 3) throw new Error('not a backup');
+  const out = blank(), isInt = Number.isInteger;
+  for (const x of Object.values(j.items || {})) if (ok(x))
+    out.items[x.id] = {id:x.id, name:x.name, artists:String(x.artists || ''), album:String(x.album || ''), albumId:String(x.albumId || ''), img:safeUrl(x.img), url:safeUrl(x.url)};
+  const used = new Set(), ids = a => (Array.isArray(a) ? a : []).filter(id => typeof id === 'string' && out.items[id] && !used.has(id) && used.add(id));
+  out.order = ids(j.order);
+  const jb = j.job, n = out.order.length;
+  if (jb && typeof jb.id === 'string' && out.items[jb.id] && !used.has(jb.id)) {
+    used.add(jb.id);
+    if (isInt(jb.lo) && isInt(jb.hi) && isInt(jb.mid) && 0 <= jb.lo && jb.lo <= jb.mid && jb.mid < jb.hi && jb.hi <= n)
+      out.job = {id:jb.id, lo:jb.lo, hi:jb.hi, mid:jb.mid, flip:!!jb.flip};
+    else out.queue.push(jb.id);
+  }
+  out.queue.push(...ids(j.queue));
+  out.queue.push(...Object.keys(out.items).filter(id => !used.has(id)));   // in neither list: wait to be ranked
+  const c = j.check;
+  if (!out.job && c && isInt(c.i) && isInt(c.f) && 0 <= c.i && c.i <= c.f && c.f + 1 < n)
+    out.check = {i:c.i, f:c.f, moved:isInt(c.moved) && c.moved > 0 ? c.moved : 0, flip:!!c.flip};
+  out.picks = Number.isFinite(j.picks) && j.picks > 0 ? Math.floor(j.picks) : 0;
   return out;
 }
 function loadState(){
-  KEY = 'showdown.v2.' + ME.id;
-  try { S = clean(store.get(KEY), true); } catch { S = {v:2, mode:'track', track:blank(), album:blank()}; }
+  KEY = 'showdown.v3.' + ME.id;
+  let raw = store.get(KEY), old = false;
+  if (!raw) { raw = store.get('showdown.v2.' + ME.id); old = !!raw; }
+  try { S = clean(raw); } catch { S = blank(); old = false; }
+  H = []; lastPlaced = null; pair = null;
+  ensureJob();
+  if (old) { save(); if (S.order.length > 1) snack('Your earlier picks are now your starting order. Run a double-check to tidy it up.'); }
 }
+const count = () => Object.keys(S.items).length;
 const norm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const keyOf = r => norm(r.name) + '|' + norm(r.artists);
 // The same song often exists twice on Spotify (single and album release): treat same title + artists as one song.
-const has = (r, keys) => P().items[r.id] || (S.mode === 'track' && (keys || new Set(list().map(keyOf))).has(keyOf(r)));
+const has = (r, keys) => S.items[r.id] || (keys || new Set(Object.values(S.items).map(keyOf))).has(keyOf(r));
 function save(){ S.t = Date.now(); store.set(KEY, S); }
 
-/* ================= rating ================= */
-const expect = (a,b) => 1 / (1 + 10 ** ((b - a) / 400));
-const kOf = n => Math.max(16, 48 / (1 + n / 8));
-let busy = false;
-function choose(winner){
-  if (!pair || busy) return;
-  const [a,b] = pair, ea = expect(a.r, b.r);
-  const sa = winner === 0 ? 1 : winner === 1 ? 0 : .5;
-  P().hist.push({a:a.id, b:b.id, ra:a.r, rb:b.r, s:sa});
-  if (P().hist.length > 40) P().hist.shift();
-  a.r += kOf(a.n) * (sa - ea); b.r += kOf(b.n) * ((1 - sa) - (1 - ea));
-  a.n++; b.n++;
-  if (sa === 1) { a.w++; b.l++; } else if (sa === 0) { b.w++; a.l++; }
-  P().count++;
-  save();
-  if (winner !== null) {
-    busy = true;
-    document.querySelectorAll('.card')[winner]?.classList.add('win');
-    setTimeout(() => { busy = false; if (S) next(); }, 180);
-  } else next();
+/* ================= ranking ================= */
+const steps = n => Math.ceil(Math.log2(n + 1));     // most picks needed to slot one song into a list of n
+const coin = () => Math.random() < .5;
+// Compare with the middle of the remaining range, nudged a little so the same song isn't always the yardstick.
+const pickMid = (lo, hi) => { const n = hi - lo; return lo + (n < 6 ? n >> 1 : Math.floor(n * (.4 + Math.random() * .2))); };
+function ensureJob(){
+  if (S.job || S.check) return;
+  while (S.queue.length) {
+    const id = S.queue.shift();
+    if (!S.items[id] || S.order.includes(id)) continue;
+    if (!S.order.length) { S.order.push(id); continue; }   // the first song needs no picks
+    S.job = {id, lo:0, hi:S.order.length, mid:pickMid(0, S.order.length), flip:coin()};
+    return;
+  }
 }
+function place(at){ const id = S.job.id; S.order.splice(at, 0, id); S.job = null; lastPlaced = id; ensureJob(); }
+function picksLeft(){
+  let n = S.order.length, t = 0;
+  if (S.job) { t += steps(S.job.hi - S.job.lo); n++; }
+  for (let k = 0; k < S.queue.length; k++) t += steps(n + k);
+  return t;
+}
+const picksFor = N => { let t = 0; for (let k = 1; k < N; k++) t += steps(k); return t; };
+
+// Undo keeps snapshots in memory only.
+function snap(){ H.push(JSON.stringify({order:S.order, queue:S.queue, job:S.job, check:S.check, picks:S.picks, last:lastPlaced})); if (H.length > 100) H.shift(); }
 function undo(){
-  if (busy) return;
-  const h = P().hist.pop(); if (!h) return;
-  const a = P().items[h.a], b = P().items[h.b];
-  if (a) { a.r = h.ra; a.n--; if (h.s === 1) a.w--; else if (h.s === 0) a.l--; }
-  if (b) { b.r = h.rb; b.n--; if (h.s === 0) b.w--; else if (h.s === 1) b.l--; }
-  P().count = Math.max(0, P().count - 1);
-  save();
-  pair = a && b ? [a,b] : null;
-  draw();
+  if (!S || busy || !H.length) return;
+  const h = JSON.parse(H.pop()), known = new Set([...h.order, ...h.queue, h.job?.id]);
+  // Songs added since that snapshot go back in line instead of vanishing.
+  const added = [...S.order, S.job?.id, ...S.queue].filter(id => id && !known.has(id) && S.items[id]);
+  Object.assign(S, {order:h.order, queue:[...h.queue, ...added], job:h.job, check:h.check, picks:h.picks});
+  lastPlaced = h.last;
+  ensureJob(); save(); draw();
 }
-function pickPair(){
-  const L = list();
-  if (L.length < 2) { pair = null; return; }
-  const minN = Math.min(...L.map(x => x.n));
-  const pool = L.filter(x => x.n <= minN + 1);
-  const a = pool[Math.floor(Math.random() * pool.length)];
-  const cands = L.filter(x => x !== a).map(x => ({x, score:Math.abs(x.r - a.r) + x.n * 6 + Math.random() * 120}))
-    .sort((p,q) => p.score - q.score).slice(0, 4);
-  let b = cands[Math.floor(Math.random() * cands.length)].x;
-  if ([a.id,b.id].sort().join('|') === lastPair && cands.length > 1) b = cands.find(c => c.x !== b).x;
-  lastPair = [a.id,b.id].sort().join('|');
-  pair = Math.random() < .5 ? [a,b] : [b,a];
+function choose(side){     // side: 0 or 1 for a card, null for "can't decide"
+  if (!pair || busy || !(S.job || S.check)) return;
+  snap();
+  const win = side === null ? null : pair[side].id;
+  if (S.job) {
+    const j = S.job;
+    if (win === null) place(j.mid + 1);                     // a tie goes right below the song it was compared with
+    else {
+      if (win === j.id) j.hi = j.mid; else j.lo = j.mid + 1;
+      if (j.lo >= j.hi) place(j.lo); else { j.mid = pickMid(j.lo, j.hi); j.flip = coin(); }
+    }
+  } else {
+    const c = S.check;
+    if (win === S.order[c.i + 1]) {                          // the lower song wins: swap, then keep moving it up
+      [S.order[c.i], S.order[c.i + 1]] = [S.order[c.i + 1], S.order[c.i]];
+      c.moved++;
+      if (c.i > 0) c.i--; else c.i = ++c.f;
+    } else c.i = ++c.f;                                      // order holds: carry on down the list
+    c.flip = coin();
+    if (c.i + 1 >= S.order.length) finishCheck();
+  }
+  S.picks++; save();
+  if (side === null) return draw();
+  busy = true;
+  document.querySelectorAll('.card')[side]?.classList.add('win');
+  setTimeout(() => { busy = false; if (S) draw(); }, 180);
 }
-function next(){ if (busy) return; pickPair(); draw(); }
+function later(){
+  if (!S?.job || busy) return;
+  if (!S.queue.length) return snack('No other songs are waiting.');
+  snap(); S.queue.push(S.job.id); S.job = null; ensureJob(); save(); draw();
+}
+function startCheck(){
+  if (busy || S.job || S.queue.length || S.order.length < 2) return;
+  snap(); S.check = {i:0, f:0, moved:0, flip:coin()}; save(); draw(); toStage();
+}
+function stopCheck(){
+  if (!S.check || busy) return;
+  snap(); S.check = null; ensureJob(); save(); draw(); snack('Stopped the double-check. Changes so far are kept.');
+}
+function finishCheck(){
+  const m = S.check.moved; S.check = null; ensureJob();
+  snack(m ? `Double-check done: ${m} ${m === 1 ? 'change' : 'changes'}.` : 'Double-check done: your order held up.');
+}
+
+// Keep the song being ranked and the double-check pointing at the right songs when the list changes under them.
+function fixMid(ref){
+  const j = S.job; if (j.lo >= j.hi) return place(j.lo);
+  const m = S.order.indexOf(ref); j.mid = m >= j.lo && m < j.hi ? m : pickMid(j.lo, j.hi);
+}
+function takeFromOrder(id){
+  const r = S.order.indexOf(id); if (r < 0) return -1;
+  const ref = S.job && S.order[S.job.mid];
+  S.order.splice(r, 1);
+  if (S.job) { const j = S.job; if (r < j.lo) { j.lo--; j.hi--; } else if (r < j.hi) j.hi--; fixMid(ref); }
+  if (S.check) { const c = S.check; if (r <= c.f) c.f = Math.max(0, c.f - 1); c.i = c.f; if (c.f + 1 >= S.order.length) S.check = null; }
+  return r;
+}
+function putInOrder(id, at){
+  at = Math.max(0, Math.min(at, S.order.length));
+  const ref = S.job && S.order[S.job.mid];
+  S.order.splice(at, 0, id);
+  if (S.job) { const j = S.job; if (at < j.lo) { j.lo++; j.hi++; } else if (at <= j.hi) j.hi++; fixMid(ref); }
+  if (S.check) { if (at <= S.check.f) S.check.f++; S.check.i = S.check.f; }
+}
 function removeItem(id){
-  const it = P().items[id]; if (!it) return;
-  const mode = S.mode;
-  delete P().items[id];
-  if (pair?.some(x => x.id === id)) pair = null;
-  save(); draw();
-  status(`Removed “${it.name}”.`, false, {label:'Undo', fn:() => { if (S && S[mode]) { S[mode].items[id] = it; save(); draw(); status('Put back.'); } }});
+  const it = S.items[id]; if (!it || busy) return;
+  let where;
+  if (S.job?.id === id) { S.job = null; where = {q:0}; }
+  else if (S.order.includes(id)) where = {o:takeFromOrder(id)};
+  else { const q = S.queue.indexOf(id); S.queue.splice(q, 1); where = {q}; }
+  delete S.items[id]; H = []; if (lastPlaced === id) lastPlaced = null;
+  ensureJob(); save(); draw();
+  const k = KEY;
+  snack(`Removed “${it.name}”.`, {label:'Undo', fn:() => {
+    if (!S || KEY !== k || S.items[id]) return;
+    S.items[id] = it;
+    if ('o' in where) putInOrder(id, where.o); else S.queue.splice(Math.min(where.q, S.queue.length), 0, id);
+    H = []; ensureJob(); save(); draw();
+  }});
 }
+function rerankOne(id){
+  const it = S.items[id]; if (!it || busy || !S.order.includes(id)) return;
+  S.check = null; takeFromOrder(id); S.queue.unshift(id); H = [];
+  if (lastPlaced === id) lastPlaced = null;
+  const next = !S.job; ensureJob(); save(); draw();
+  if (next) toStage(); else snack(`“${it.name}” is next, after the song you’re ranking now.`);
+}
+function replaceAll(fn, msg){
+  const prev = JSON.stringify(S), k = KEY;
+  fn(); H = []; lastPlaced = null; ensureJob(); save(); draw();
+  snack(msg, {label:'Undo', fn:() => { if (!S || KEY !== k) return; S = clean(JSON.parse(prev)); H = []; ensureJob(); save(); draw(); }});
+}
+function shuffle(a){ for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
 /* ================= drawing ================= */
 function hue(s){ let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h % 360; }
 const tile = it => { const h = hue(it.album || it.name); return `background:linear-gradient(140deg,hsl(${h} 75% 58%),hsl(${(h+70)%360} 65% 32%))`; };
 const letter = it => esc([...String(it.name).replace(/^[^\p{L}\p{N}]+/u, '')][0] || '♪');
 const artIn = it => letter(it) + (safeUrl(it.img) ? `<img src="${esc(it.img)}" alt="" loading="lazy">` : '');
-const word = () => S.mode === 'track' ? 'songs' : 'albums';
-const subOf = it => S.mode === 'track' ? `${esc(it.artists)}${it.album ? ' · ' + esc(it.album) : ''}` : `${esc(it.artists)}${it.year ? ' · ' + esc(it.year) : ''}`;
+const subOf = it => `${esc(it.artists)}${it.album ? ' · ' + esc(it.album) : ''}`;
+const mini = it => `<span class="mini" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const bar = pct => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
+const toStage = () => window.scrollTo({top:0, behavior:'smooth'});
 
-function stageHtml(html){ $('stage').innerHTML = html; }
+let playingId = null;
+function stopPlayer(){ playingId = null; $('player').innerHTML = ''; }
+function stageHtml(html, foot = '', keepPlayer = false){
+  $('stage').innerHTML = html; $('stageFoot').innerHTML = foot;
+  if (!keepPlayer) stopPlayer();
+}
 function drawSetup(err){
   stageHtml(`<div class="empty"><h2>One-time setup</h2>
     <p>This app talks to Spotify with your own free Spotify developer app. It takes about two minutes.</p>
@@ -216,14 +313,14 @@ function drawSetup(err){
   $('cidForm').onsubmit = e => { e.preventDefault(); const v = $('cid').value.trim(); if (/^[0-9a-f]{32}$/i.test(v)) { store.set('showdown.clientId', v); start(); } else drawSetup('That doesn’t look like a Client ID (32 letters and numbers).'); };
 }
 function drawOffline(msg){
-  $('app').hidden = true; $('seg').hidden = true; $('who').innerHTML = '';
+  $('app').hidden = true; $('who').innerHTML = '';
   stageHtml(`<div class="empty"><h2>Can’t reach Spotify</h2><p>${esc(msg)}</p><button class="big" id="retry">Try again</button></div>`);
   $('retry').onclick = start;
 }
 function drawLogin(err){
-  $('app').hidden = true; $('seg').hidden = true; $('who').innerHTML = '';
+  $('app').hidden = true; $('who').innerHTML = '';
   stageHtml(`<div class="empty"><h2>Which songs are really your favourites?</h2>
-    <p>Log in with Spotify, then pick the better of two, again and again. Every pick sharpens your personal ranking of songs and albums.</p>
+    <p>Log in with Spotify and pick the better of two songs. Each song finds its spot in your ranking in a handful of picks.</p>
     <button class="big" id="login">Log in with Spotify</button>
     ${err ? `<p class="err" style="margin-top:16px">${esc(err)}</p>` : ''}
     ${CFG.clientId ? '' : '<p style="margin-top:18px;font-size:14px"><button id="chg" style="min-height:36px;background:transparent;color:#cdb9d6;border-color:#ffffff33">Change Client ID</button></p>'}</div>`);
@@ -236,97 +333,141 @@ function cardHtml(it, i){
   return `<div class="side"><button class="card" data-i="${i}" aria-label="Pick ${esc(it.name)}">
     <div class="art" style="${tile(it)}" aria-hidden="true">${artIn(it)}</div>
     <div><h2>${esc(it.name)}</h2><p>${subOf(it)}</p></div>
-    <div class="meta"><span>${it.n ? `${Math.round(it.r)} pts · ${it.w}–${it.l}` : 'New'}</span><kbd>${i ? '→' : '←'}</kbd></div>
+    <div class="meta"><kbd>${i ? '→' : '←'}</kbd></div>
   </button>
   <div class="links">${embedId(it.id) ? `<button class="lnk" data-listen="${i}">▶ Listen</button>` : ''}${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">Open in Spotify</a>` : ''}<button class="lnk" data-drop="${i}" title="Remove it from your ranking">Don’t know it</button></div></div>`;
 }
-let playing = -1;
+function markListen(){ document.querySelectorAll('[data-listen]').forEach(b => b.textContent = pair?.[+b.dataset.listen]?.id === playingId ? '■ Close player' : '▶ Listen'); }
 function listen(i){
-  const it = pair?.[i], box = $('player'); if (!it || !box) return;
-  document.querySelectorAll('[data-listen]').forEach(b => b.textContent = '▶ Listen');
-  if (playing === i) { playing = -1; box.innerHTML = ''; return; }
-  playing = i;
-  document.querySelector(`[data-listen="${i}"]`).textContent = '■ Close player';
-  const type = S.mode === 'track' ? 'track' : 'album';
-  box.innerHTML = `<iframe title="Spotify player for ${esc(it.name)}" src="https://open.spotify.com/embed/${type}/${embedId(it.id)}?utm_source=generator&theme=0" height="80" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>`;
+  const it = pair?.[i]; if (!it) return;
+  if (playingId === it.id) stopPlayer();
+  else {
+    playingId = it.id;
+    $('player').innerHTML = `<iframe title="Spotify player for ${esc(it.name)}" src="https://open.spotify.com/embed/track/${embedId(it.id)}?utm_source=generator&theme=0" height="80" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>`;
+  }
+  markListen();
 }
 function drawStage(){
-  const L = list();
-  if (L.length < 2) {
-    stageHtml(`<div class="empty"><h2>Let’s rank your ${word()}</h2>
-      <p>Start with a batch from your Spotify, or add your own from the panel below.</p>
-      <button class="big" id="quick">${S.mode === 'track' ? 'Add my top 50 songs' : 'Add my saved albums'}</button></div>`);
-    $('quick').onclick = async e => {
-      e.target.disabled = true; e.target.textContent = 'Loading…';
+  pair = null;
+  if (S.job || S.check) return drawDuel();
+  if (S.order.length >= 2) return drawDone();
+  drawStart();
+}
+function drawStart(){
+  stageHtml(`<div class="empty"><h2>Let’s rank your songs</h2>
+    <p>Start with your top 50 from Spotify, or add songs from the panel below. Then just pick the one you like more, two at a time.</p>
+    <button class="big" id="quick">Add my top 50 songs</button></div>`);
+  $('quick').onclick = async e => {
+    e.target.disabled = true; e.target.textContent = 'Loading…';
+    try {
       // Try the best source first, then fall back (new accounts have no top songs yet).
-      const order = S.mode === 'track' ? [1, 2, 0, 3, 4] : [0, 1, 2];
-      try {
-        for (const i of order) { const r = await SOURCES[S.mode][i].run(); uniq(r.list || r).forEach(add); if (list().length >= 2) break; }
-        save();
-        if (list().length >= 2) return next();
-        stageHtml(`<div class="empty"><h2>Not enough to rank yet</h2><p>Spotify doesn’t have enough listening history or saved ${word()} for you yet. Search for ${word()} in the panel below and add at least two.</p></div>`);
-        drawRank();
-      } catch (err) {
-        if (!S) return drawLogin(err.message);
-        e.target.disabled = false; e.target.textContent = 'Try again'; status(err.message, true);
-        e.target.insertAdjacentHTML('afterend', `<p class="err" style="margin-top:14px">${esc(err.message)}</p>`);
-      }
-    };
-    return;
+      for (const i of [1, 2, 0, 3, 4]) { const r = await SOURCES[i].run(); uniq(r.list || r).forEach(add); if (count() >= 2) break; }
+      ensureJob(); save();
+      if (count() >= 2) return draw();
+      stageHtml(`<div class="empty"><h2>Not enough to rank yet</h2><p>Spotify doesn’t have enough listening history or liked songs for you yet. Search for songs in the panel below and add at least two.</p></div>`);
+      drawRank();
+    } catch (err) {
+      if (!S) return drawLogin(err.message);
+      e.target.disabled = false; e.target.textContent = 'Try again'; status(err.message, true);
+      e.target.insertAdjacentHTML('afterend', `<p class="err" style="margin-top:14px">${esc(err.message)}</p>`);
+    }
+  };
+}
+function drawDuel(){
+  let a, b, lead, acts, prog;
+  if (S.job) {
+    const j = S.job, N = count(), total = picksFor(N), left = picksLeft(), li = S.order.indexOf(lastPlaced);
+    a = S.items[j.id]; b = S.items[S.order[j.mid]];
+    pair = j.flip ? [b, a] : [a, b];
+    lead = 'Which do you like more?';
+    acts = `<button id="tie">Can’t decide <kbd>T</kbd></button><button id="later" title="Rank this song later">Later <kbd>S</kbd></button>`;
+    prog = `${S.order.length} of ${plural(N, 'song')} ranked · about ${plural(left, 'pick')} left` + bar(total ? (total - left) / total * 100 : 0) +
+      (li >= 0 ? `<p class="last">“${esc(S.items[lastPlaced].name)}” is now #${li + 1}</p>` : '');
+  } else {
+    const c = S.check, n = S.order.length;
+    a = S.items[S.order[c.i]]; b = S.items[S.order[c.i + 1]];
+    pair = c.flip ? [b, a] : [a, b];
+    lead = 'Double-check · which do you like more?';
+    acts = `<button id="tie">Can’t decide <kbd>T</kbd></button><button id="stop">Stop checking</button>`;
+    prog = `Checked ${c.f} of ${plural(n - 1, 'pair')} · ${plural(c.moved, 'change')}` + bar(c.f / (n - 1) * 100);
   }
-  if (!pair || !P().items[pair[0].id] || !P().items[pair[1].id]) pickPair();
-  const n = L.length, goal = Math.round(n * Math.log2(n) * 1.2), done = P().count, pct = Math.min(100, done / goal * 100);
-  playing = -1;
-  stageHtml(`<div class="duel">${cardHtml(pair[0],0)}<div class="vs">VS</div>${cardHtml(pair[1],1)}</div><div class="player" id="player"></div>
-    <div class="acts"><button id="tie">Can’t decide <kbd>T</kbd></button><button id="skip">Skip <kbd>S</kbd></button><button id="undo" ${P().hist.length ? '' : 'disabled'}>Undo <kbd>Z</kbd></button></div>
-    <div class="prog">${done} of about ${goal} picks for a solid ranking of ${n} ${word()}${pct >= 100 ? ' — done, but more picks keep sharpening it' : ''}<div class="bar"><i style="width:${pct}%"></i></div></div>`);
+  stageHtml(`<p class="lead">${lead}</p><div class="duel">${cardHtml(pair[0],0)}<div class="vs">VS</div>${cardHtml(pair[1],1)}</div>`,
+    `<div class="acts">${acts}<button id="undo" ${H.length ? '' : 'disabled'}>Undo <kbd>Z</kbd></button></div><div class="prog">${prog}</div>`,
+    pair.some(x => x.id === playingId));
+  markListen();
   document.querySelectorAll('.card').forEach(c => c.onclick = () => choose(+c.dataset.i));
   document.querySelectorAll('[data-listen]').forEach(b => b.onclick = () => listen(+b.dataset.listen));
-  document.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { const it = pair?.[+b.dataset.drop]; if (it && !busy) removeItem(it.id); });
-  $('tie').onclick = () => choose(null); $('skip').onclick = next; $('undo').onclick = undo;
+  document.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { const it = pair?.[+b.dataset.drop]; if (it) removeItem(it.id); });
+  $('tie').onclick = () => choose(null); $('undo').onclick = undo;
+  if ($('later')) $('later').onclick = later;
+  if ($('stop')) $('stop').onclick = stopCheck;
 }
+function drawDone(){
+  const n = S.order.length, best = S.order.slice(0, 3).map(id => S.items[id]);
+  stageHtml(`<div class="empty done"><h2>All ${n} songs ranked</h2>
+    <p>Your top ${best.length}. The full list is below.</p>
+    <ol class="podium">${best.map((it, i) => `<li><span class="art" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span><span class="pn">#${i + 1}</span><b>${esc(it.name)}</b><small>${esc(it.artists)}</small></li>`).join('')}</ol>
+    <div class="row"><button class="big" id="dc">Double-check the order</button><button class="ghost" id="more">Add more songs</button></div>
+    <p class="hint">Double-check goes down your list comparing neighbours (at least ${plural(n - 1, 'pick')}) and fixes any you disagree with.${H.length ? ' <button class="lnk" id="undoLast">Undo last pick</button>' : ''}</p></div>`);
+  $('dc').onclick = startCheck;
+  $('more').onclick = () => { $('panel').scrollIntoView({behavior:'smooth', block:'start'}); $('q').focus({preventScroll:true}); };
+  if ($('undoLast')) $('undoLast').onclick = undo;
+}
+const nameHtml = (it, tag) => { const u = safeUrl(it.url);
+  return `<span class="nm">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(it.name)}</a>` : esc(it.name)}${tag ? ` <em>${tag}</em>` : ''}<small>${subOf(it)}</small></span>`; };
+const reBtn = it => `<button class="x" data-re="${esc(it.id)}" aria-label="Re-rank ${esc(it.name)}" title="Rank this song again with a few new picks"><span aria-hidden="true">↻</span><span class="tx">Re-rank</span></button>`;
+const delBtn = it => `<button class="x" data-del="${esc(it.id)}" aria-label="Remove ${esc(it.name)}" title="Remove"><span aria-hidden="true">✕</span><span class="tx">Remove</span></button>`;
 function drawRank(){
-  $('rkTitle').textContent = `Your ${word()}, ranked`;
-  const L = list().sort((a,b) => b.r - a.r);
-  const f = $('filter').value.trim().toLowerCase();
-  const lo = Math.min(...L.map(x => x.r)), hi = Math.max(...L.map(x => x.r));
-  $('rkSub').textContent = L.length ? `${L.length} ${word()}. Ones with only a few picks are still settling.` : `Nothing here yet. Add ${word()} from the panel.`;
-  $('rank').innerHTML = L.map((it,i) => ({it,i}))
-    .filter(({it}) => !f || (it.name + ' ' + it.artists + ' ' + (it.album || '')).toLowerCase().includes(f))
-    .map(({it,i}) => {
-      const w = hi > lo ? (it.r - lo) / (hi - lo) * 100 : 50, u = safeUrl(it.url);
-      return `<li><span class="no">${i+1}</span><span class="mini" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span>
-        <span class="nm">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(it.name)}</a>` : esc(it.name)}<small>${subOf(it)}</small><span class="rbar"><i style="width:${Math.max(4,w)}%"></i></span></span>
-        <span class="sc"><b>${Math.round(it.r)}</b>${it.w}–${it.l}${it.n < 3 ? ' · settling' : ''}<br><button class="x" data-del="${esc(it.id)}" aria-label="Remove ${esc(it.name)}">Remove</button></span></li>`;
-    }).join('');
+  const f = $('filter').value.trim().toLowerCase(), waiting = [S.job?.id, ...S.queue].filter(Boolean), n = S.order.length;
+  $('rkSub').textContent = n ? `${plural(n, 'song')} ranked, best first.${waiting.length ? ` ${waiting.length} more waiting.` : ''}`
+    : waiting.length ? `${plural(waiting.length, 'song')} waiting to be ranked.` : 'Nothing here yet. Add songs from the panel.';
+  const rows = S.order.map((id, i) => [S.items[id], i]).filter(([it]) => !f || (it.name + ' ' + it.artists + ' ' + it.album).toLowerCase().includes(f));
+  $('rank').innerHTML = rows.map(([it, i]) => `<li${it.id === lastPlaced ? ' class="just"' : ''}><span class="no">${i + 1}</span>${mini(it)}${nameHtml(it)}
+    <span class="ops">${reBtn(it)}${delBtn(it)}</span></li>`).join('')
+    || (f && n ? `<li class="none">No ranked songs match “${esc(f)}”.</li>` : '');
+  $('waitBox').hidden = !waiting.length;
+  $('waitSum').textContent = `Waiting to be ranked (${waiting.length})`;
+  $('wait').innerHTML = waiting.map(id => S.items[id]).map(it => `<li>${mini(it)}${nameHtml(it, it.id === S.job?.id ? 'ranking now' : '')}
+    <span class="ops">${delBtn(it)}</span></li>`).join('');
+  $('dcheck').hidden = !(n >= 2 && !waiting.length && !S.check);
 }
-function drawPresets(){ $('presets').innerHTML = SOURCES[S.mode].map((s,i) => `<button data-p="${i}">${s.label}${s.key && pages[s.key] ? ' · next 50' : ''}</button>`).join(''); }
+function drawPresets(){ $('presets').innerHTML = SOURCES.map((s,i) => `<button data-p="${i}">${s.label}${s.key && pages[s.key] ? ' · next 50' : ''}</button>`).join(''); }
 function drawRes(){
-  const keys = new Set(list().map(keyOf)), added = r => has(r, keys), fresh = results.filter(r => !added(r));
+  const keys = new Set(Object.values(S.items).map(keyOf)), added = r => has(r, keys), fresh = results.filter(r => !added(r));
   $('res').innerHTML = !results.length ? '' :
     `<div class="head"><span>${results.length} found</span>${fresh.length ? `<button id="addAll">Add all ${fresh.length}</button>` : '<span>All added</span>'}</div>` +
-    results.map((r,i) => `<div class="r"><span class="mini" style="${tile(r)}" aria-hidden="true">${artIn(r)}</span><span class="nm">${esc(r.name)}<small>${esc(r.artists)}</small></span>${added(r) ? '<span class="sub" style="margin:0">Added</span>' : `<button data-add="${i}">Add</button>`}</div>`).join('');
-  if ($('addAll')) $('addAll').onclick = () => { const n = fresh.filter(add).length; after(); status(`Added ${n} ${word()}.`); };
+    results.map((r,i) => `<div class="r">${mini(r)}<span class="nm">${esc(r.name)}<small>${esc(r.artists)}</small></span>${added(r) ? '<span class="sub" style="margin:0">Added</span>' : `<button data-add="${i}">Add</button>`}</div>`).join('');
+  if ($('addAll')) $('addAll').onclick = () => { const n = fresh.filter(add).length; after(); status(`Added ${plural(n, 'song')}.`); };
 }
 function drawWho(){
   $('who').innerHTML = `<span>${esc(ME.display_name || ME.id)}</span><button id="logout">Log out</button>`;
   $('logout').onclick = () => { logout(); status(''); drawLogin(); };
 }
-function draw(){
-  $('mTrack').setAttribute('aria-pressed', S.mode === 'track');
-  $('mAlbum').setAttribute('aria-pressed', S.mode === 'album');
-  drawStage(); drawRank(); drawRes();
-}
+function draw(){ drawStage(); drawRank(); drawRes(); }
 
 /* ================= adding music ================= */
-function add(r){ if (!r || has(r)) return false; P().items[r.id] = {...r, r:1500, n:0, w:0, l:0}; return true; }
-function after(){ save(); drawRes(); draw(); }
+function add(r){
+  if (!r || has(r)) return false;
+  S.items[r.id] = {id:r.id, name:r.name, artists:r.artists, album:r.album, albumId:r.albumId, img:r.img, url:r.url};
+  S.queue.push(r.id);
+  return true;
+}
+function after(){
+  ensureJob(); save(); draw();
+  if (S.check) snack('New songs get ranked after the double-check. Stop it to rank them now.');
+}
 function status(t, bad, act){
   $('status').textContent = t; $('status').className = 'status' + (bad ? ' bad' : '');
   if (act) { const b = document.createElement('button'); b.className = 'lnk'; b.textContent = act.label; b.onclick = () => { b.remove(); act.fn(); }; $('status').append(' ', b); }
 }
+let snackT = 0;
+function snack(t, act){
+  const el = $('snack'); el.textContent = t; el.classList.add('on');
+  if (act) { const b = document.createElement('button'); b.className = 'lnk'; b.textContent = act.label; b.onclick = () => { el.classList.remove('on'); act.fn(); }; el.append(' ', b); }
+  clearTimeout(snackT); snackT = setTimeout(() => el.classList.remove('on'), act ? 8000 : 4500);
+}
 async function runSource(i){
-  const src = SOURCES[S.mode][i];
+  const src = SOURCES[i];
   status('Loading ' + src.label.toLowerCase() + '…'); results = []; drawRes();
   try {
     const r = await src.run();
@@ -338,29 +479,39 @@ async function runSource(i){
 async function search(q){
   status('Searching…'); results = []; drawRes();
   try {
-    const j = await api(`/search?type=${S.mode}&limit=10&q=${encodeURIComponent(q)}`);
-    results = uniq(S.mode === 'track' ? j.tracks.items.map(fromTrack) : j.albums.items.map(fromAlbum));
+    const j = await api(`/search?type=track&limit=10&q=${encodeURIComponent(q)}`);
+    results = uniq(j.tracks.items.map(fromTrack));
     status(results.length ? `Top ${results.length} matches.` : 'No matches.');
     drawRes();
   } catch (e) { if (!S) return drawLogin(e.message); status(e.message, true); }
 }
 
 /* ================= events ================= */
-const setMode = m => { S.mode = m; pair = null; results = []; status(''); drawPresets(); save(); draw(); };
-$('mTrack').onclick = () => setMode('track');
-$('mAlbum').onclick = () => setMode('album');
 $('presets').onclick = e => { const b = e.target.closest('[data-p]'); if (b) runSource(+b.dataset.p); };
 $('sform').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) search(q); };
 $('res').addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) { add(results[+b.dataset.add]); after(); } });
-$('rank').onclick = e => { const b = e.target.closest('[data-del]'); if (b) removeItem(b.dataset.del); };
+$('rank').onclick = e => { const b = e.target.closest('[data-del],[data-re]'); if (!b) return; if (b.dataset.del) removeItem(b.dataset.del); else rerankOne(b.dataset.re); };
+$('wait').onclick = e => { const b = e.target.closest('[data-del]'); if (b) removeItem(b.dataset.del); };
 $('filter').oninput = drawRank;
-$('reset').onclick = () => { list().forEach(x => Object.assign(x, {r:1500, n:0, w:0, l:0})); P().hist = []; P().count = 0; pair = null; save(); draw(); status('Scores reset. Your list is kept.'); };
-$('clear').onclick = e => {
-  if (Date.now() - confirmClear > 4000) { confirmClear = Date.now(); e.target.textContent = 'Tap again to remove all'; setTimeout(() => e.target.textContent = 'Remove all', 4000); return; }
-  S[S.mode] = blank(); pair = null; e.target.textContent = 'Remove all'; save(); draw();
-};
+$('dcheck').onclick = startCheck;
+function twoTap(btn, fn){
+  const label = btn.textContent; let armed = 0, t = 0;
+  btn.onclick = () => {
+    clearTimeout(t);
+    if (Date.now() - armed > 4000) { armed = Date.now(); btn.textContent = 'Tap again to confirm'; t = setTimeout(() => btn.textContent = label, 4000); return; }
+    armed = 0; btn.textContent = label; fn();
+  };
+}
+twoTap($('rerank'), () => {
+  if (count() < 2) return status('Add at least two songs first.', true);
+  replaceAll(() => Object.assign(S, {order:[], queue:shuffle([...S.order, S.job?.id, ...S.queue].filter(Boolean)), job:null, check:null, picks:0}),
+    'Starting your ranking over. Your songs are kept.');
+  toStage();
+});
+twoTap($('clear'), () => { if (count()) replaceAll(() => { S = blank(); }, 'Removed all songs.'); });
 $('copy').onclick = async e => {
-  const txt = list().sort((a,b) => b.r - a.r).map((x,i) => `${i+1}. ${x.name} — ${x.artists}`).join('\n');
+  const txt = S.order.map((id, i) => `${i + 1}. ${S.items[id].name} — ${S.items[id].artists}`).join('\n');
+  if (!txt) { e.target.textContent = 'Nothing ranked yet'; return setTimeout(() => e.target.textContent = 'Copy ranking', 1800); }
   try { await navigator.clipboard.writeText(txt); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Copy failed'; }
   setTimeout(() => e.target.textContent = 'Copy ranking', 1800);
 };
@@ -373,23 +524,27 @@ $('restore').onclick = () => $('import').click();
 $('import').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   let j;
-  try { j = clean(JSON.parse(await f.text()), false); }
+  try { j = clean(JSON.parse(await f.text())); }
   catch { return status('That file isn’t a Song showdown backup. Nothing was changed.', true); }
-  const apply = () => { S = j; pair = null; save(); drawPresets(); draw(); status(`Backup restored: ${Object.keys(j.track.items).length} songs, ${Object.keys(j.album.items).length} albums.`); };
-  const now = Object.keys(S.track.items).length + Object.keys(S.album.items).length;
+  const got = Object.keys(j.items).length;
+  if (!got) return status('That backup has no songs in it. Nothing was changed.', true);
+  const k = KEY;
+  const apply = () => { if (!S || KEY !== k) return; S = j; H = []; lastPlaced = null; ensureJob(); save(); draw(); status(`Backup restored: ${plural(got, 'song')}.`); };
+  const now = count();
   if (!now) return apply();
-  status(`This replaces your current ${Object.keys(S.track.items).length} songs and ${Object.keys(S.album.items).length} albums.`, false, {label:'Replace them', fn:apply});
+  status(`This replaces your current ${plural(now, 'song')} with the ${got} in the backup.`, false, {label:'Replace them', fn:apply});
 };
 // Shortcuts avoid Space and the up/down arrows so the page still scrolls normally.
 document.addEventListener('keydown', e => {
-  if (!S || !pair || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const k = e.key.toLowerCase();
+  if (k === 'z') return undo();
+  if (!pair) return;
   if (k === 'arrowleft' || k === '1') { e.preventDefault(); choose(0); }
   else if (k === 'arrowright' || k === '2') { e.preventDefault(); choose(1); }
   else if (k === 't' || k === '=') choose(null);
-  else if (k === 's') next();
-  else if (k === 'z') undo();
+  else if (k === 's') later();
 });
 document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 
@@ -401,7 +556,7 @@ async function start(){
   try { ME = await api('/me'); }
   catch (e) { if (e instanceof NetError) return drawOffline(e.message); logout(); return drawLogin(e.message); }
   loadState();
-  $('app').hidden = false; $('seg').hidden = false;
+  $('app').hidden = false;
   drawWho(); drawPresets(); draw();
 }
 start();

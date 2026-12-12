@@ -1,7 +1,21 @@
 # Song showdown
 
-Rank your Spotify songs and albums by picking the better of two, over and over.
-Each pick updates an Elo rating, and your ranking sorts itself as you go.
+Rank your Spotify songs by picking the better of two.
+
+## How the ranking works
+
+Your ranking is a plain ordered list. Each new song is slotted into it by
+binary insertion: it's compared with a song near the middle of the list, then
+near the middle of the half it belongs in, and so on until its spot is found.
+
+- Placing a song into a list of 50 takes at most 6 picks; into 100, 7.
+  Ranking 50 songs from scratch takes at most about 240 picks.
+- No pick is wasted on a question your earlier answers already settle.
+- Adding songs later costs a few picks each, with no starting over.
+- **Can't decide** places the song right below the one it was compared with.
+- **Double-check** walks down the list comparing neighbours and moves a song up
+  for as long as you prefer it, fixing the odd misclick.
+- **Re-rank** on any song places it again with fresh picks.
 
 It's a static site (HTML, CSS, JavaScript) with no server. You log in with Spotify
 using the Authorization Code + PKCE flow, so no client secret is needed. Rankings
@@ -51,6 +65,5 @@ It asks for the scopes `user-top-read`, `user-library-read` and
 
 - top tracks: `/me/top/tracks`
 - liked songs: `/me/tracks`
-- saved albums: `/me/albums`
 - recently played: `/me/player/recently-played`
 - search: `/search`
