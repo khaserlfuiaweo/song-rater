@@ -27,10 +27,14 @@ async function login(){
     code_challenge_method:'S256', code_challenge:challenge, redirect_uri:REDIRECT, state});
   location.href = 'https://accounts.spotify.com/authorize?' + p;
 }
-function logout(){ TOK = null; store.del('showdown.token'); ME = null; }
+function logout(){ TOK = null; store.del('showdown.token'); ME = null; S = null; pair = null; results = []; for (const k in pages) delete pages[k]; }
+
+class NetError extends Error {}
+class AuthError extends Error {}
+const net = (u, o) => fetch(u, o).catch(() => { throw new NetError('Can’t reach Spotify. Check your internet connection and try again.'); });
 
 async function tokenRequest(body){
-  const r = await fetch('https://accounts.spotify.com/api/token', {method:'POST',
+  const r = await net('https://accounts.spotify.com/api/token', {method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(body)});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error_description || j.error || 'Spotify login failed.');
@@ -47,18 +51,25 @@ async function handleRedirect(){
   await tokenRequest({grant_type:'authorization_code', code:q.get('code'), redirect_uri:REDIRECT,
     client_id:clientId(), code_verifier:saved.verifier});
 }
-async function refresh(){
-  if (!TOK?.refresh) { logout(); throw new Error('Your session ended. Please log in again.'); }
-  try { await tokenRequest({grant_type:'refresh_token', refresh_token:TOK.refresh, client_id:clientId()}); }
-  catch (e) { logout(); throw new Error('Your session ended. Please log in again.'); }
+// One refresh at a time: Spotify rotates refresh tokens, so parallel refreshes would revoke each other.
+let refreshing = null;
+function refresh(){
+  refreshing ||= (async () => {
+    if (!TOK?.refresh) { logout(); throw new AuthError('Your session ended. Please log in again.'); }
+    try { await tokenRequest({grant_type:'refresh_token', refresh_token:TOK.refresh, client_id:clientId()}); }
+    catch (e) { if (e instanceof NetError) throw e; logout(); throw new AuthError('Your session ended. Please log in again.'); }
+  })().finally(() => { refreshing = null; });
+  return refreshing;
 }
 async function api(path, retry = true){
-  if (!TOK) throw new Error('Please log in first.');
+  if (!TOK) throw new AuthError('Please log in first.');
   if (Date.now() > TOK.exp) await refresh();
-  const r = await fetch('https://api.spotify.com/v1' + path, {headers:{Authorization:'Bearer ' + TOK.access}});
-  if (r.status === 401 && retry) { await refresh(); return api(path, false); }
+  const used = TOK.access;
+  const r = await net('https://api.spotify.com/v1' + path, {headers:{Authorization:'Bearer ' + used}});
+  if (r.status === 401 && retry) { if (TOK?.access === used) await refresh(); return api(path, false); }
+  if (r.status === 401) { logout(); throw new AuthError('Your session ended. Please log in again.'); }
   if (r.status === 429) throw new Error(`Spotify asked us to slow down. Try again in ${r.headers.get('Retry-After') || 'a few'} seconds.`);
-  if (r.status === 403) throw new Error('Spotify refused this account. While the app is in Development Mode, its owner has to add your Spotify account under User Management in the Spotify developer dashboard.');
+  if (r.status === 403) throw new AuthError('Spotify refused this account. While the app is in Development Mode, its owner has to add your Spotify account under User Management in the Spotify developer dashboard.');
   if (!r.ok) throw new Error('Spotify error ' + r.status + '. Try again in a moment.');
   return r.status === 204 ? null : r.json();
 }
@@ -84,11 +95,11 @@ const SOURCES = {
     {label:'Top songs · last month', run:() => top('short_term').then(l => l.map(fromTrack))},
     {label:'Top songs · 6 months',   run:() => top('medium_term').then(l => l.map(fromTrack))},
     {label:'Top songs · all time',   run:() => top('long_term').then(l => l.map(fromTrack))},
-    {label:'Liked songs',            run:() => paged('liked', '/me/tracks', x => fromTrack(x.track))},
+    {label:'Liked songs', key:'liked', run:() => paged('liked', '/me/tracks', x => fromTrack(x.track))},
     {label:'Recently played',        run:() => api('/me/player/recently-played?limit=50').then(j => j.items.map(x => fromTrack(x.track)))}
   ],
   album: [
-    {label:'Saved albums',              run:() => paged('albums', '/me/albums', x => fromAlbum(x.album))},
+    {label:'Saved albums', key:'albums', run:() => paged('albums', '/me/albums', x => fromAlbum(x.album))},
     {label:'Albums from my top songs',  run:() => Promise.all(['short_term','medium_term','long_term'].map(top)).then(a => a.flat().map(t => fromAlbum(t.album)))},
     {label:'Albums from recently played', run:() => api('/me/player/recently-played?limit=50').then(j => j.items.map(x => fromAlbum(x.track?.album)))},
     {label:'Albums from my ranked songs', run:async () => Object.values(S.track.items).filter(t => t.albumId).map(t => ({id:t.albumId, name:t.album, artists:t.artists, img:t.img, url:'https://open.spotify.com/album/' + t.albumId}))}
@@ -101,14 +112,39 @@ const blank = () => ({items:{}, hist:[], count:0});
 let ME = null, S = null, KEY = '', pair = null, lastPair = '', results = [], confirmClear = 0;
 const P = () => S[S.mode];
 const list = () => Object.values(P().items);
-function loadState(){ KEY = 'showdown.v2.' + ME.id; const j = store.get(KEY); S = j && j.v === 2 ? j : {v:2, mode:'track', track:blank(), album:blank()}; }
+// Rebuild state from untrusted JSON (localStorage or a backup file), dropping anything malformed.
+function clean(j, keepHist){
+  if (!j || j.v !== 2) throw new Error('not a backup');
+  const out = {v:2, mode:j.mode === 'album' ? 'album' : 'track'};
+  const num = (x, d) => Number.isFinite(x) ? x : d, cnt = x => Math.max(0, Math.floor(num(x, 0)));
+  for (const m of ['track','album']) {
+    const src = j[m] || {}, items = {};
+    for (const x of Object.values(src.items || {})) {
+      if (!x || typeof x.id !== 'string' || !x.id || typeof x.name !== 'string') continue;
+      items[x.id] = {id:x.id, name:x.name, artists:String(x.artists || ''), album:String(x.album || ''), albumId:String(x.albumId || ''),
+        img:safeUrl(x.img), url:safeUrl(x.url), year:String(x.year || ''), r:num(x.r, 1500), n:cnt(x.n), w:cnt(x.w), l:cnt(x.l)};
+    }
+    const hist = keepHist && Array.isArray(src.hist) ? src.hist.filter(h => h && items[h.a] && items[h.b] && Number.isFinite(h.ra) && Number.isFinite(h.rb)) : [];
+    out[m] = {items, hist, count:cnt(src.count)};
+  }
+  return out;
+}
+function loadState(){
+  KEY = 'showdown.v2.' + ME.id;
+  try { S = clean(store.get(KEY), true); } catch { S = {v:2, mode:'track', track:blank(), album:blank()}; }
+}
+const norm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const keyOf = r => norm(r.name) + '|' + norm(r.artists);
+// The same song often exists twice on Spotify (single and album release): treat same title + artists as one song.
+const has = (r, keys) => P().items[r.id] || (S.mode === 'track' && (keys || new Set(list().map(keyOf))).has(keyOf(r)));
 function save(){ S.t = Date.now(); store.set(KEY, S); }
 
 /* ================= rating ================= */
 const expect = (a,b) => 1 / (1 + 10 ** ((b - a) / 400));
 const kOf = n => Math.max(16, 48 / (1 + n / 8));
+let busy = false;
 function choose(winner){
-  if (!pair) return;
+  if (!pair || busy) return;
   const [a,b] = pair, ea = expect(a.r, b.r);
   const sa = winner === 0 ? 1 : winner === 1 ? 0 : .5;
   P().hist.push({a:a.id, b:b.id, ra:a.r, rb:b.r, s:sa});
@@ -118,10 +154,14 @@ function choose(winner){
   if (sa === 1) { a.w++; b.l++; } else if (sa === 0) { b.w++; a.l++; }
   P().count++;
   save();
-  if (winner !== null) { document.querySelectorAll('.card')[winner]?.classList.add('win'); setTimeout(next, 180); }
-  else next();
+  if (winner !== null) {
+    busy = true;
+    document.querySelectorAll('.card')[winner]?.classList.add('win');
+    setTimeout(() => { busy = false; if (S) next(); }, 180);
+  } else next();
 }
 function undo(){
+  if (busy) return;
   const h = P().hist.pop(); if (!h) return;
   const a = P().items[h.a], b = P().items[h.b];
   if (a) { a.r = h.ra; a.n--; if (h.s === 1) a.w--; else if (h.s === 0) a.l--; }
@@ -144,7 +184,15 @@ function pickPair(){
   lastPair = [a.id,b.id].sort().join('|');
   pair = Math.random() < .5 ? [a,b] : [b,a];
 }
-function next(){ pickPair(); draw(); }
+function next(){ if (busy) return; pickPair(); draw(); }
+function removeItem(id){
+  const it = P().items[id]; if (!it) return;
+  const mode = S.mode;
+  delete P().items[id];
+  if (pair?.some(x => x.id === id)) pair = null;
+  save(); draw();
+  status(`Removed “${it.name}”.`, false, {label:'Undo', fn:() => { if (S && S[mode]) { S[mode].items[id] = it; save(); draw(); status('Put back.'); } }});
+}
 
 /* ================= drawing ================= */
 function hue(s){ let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h % 360; }
@@ -167,6 +215,11 @@ function drawSetup(err){
     ${err ? `<p class="err">${esc(err)}</p>` : ''}</div>`);
   $('cidForm').onsubmit = e => { e.preventDefault(); const v = $('cid').value.trim(); if (/^[0-9a-f]{32}$/i.test(v)) { store.set('showdown.clientId', v); start(); } else drawSetup('That doesn’t look like a Client ID (32 letters and numbers).'); };
 }
+function drawOffline(msg){
+  $('app').hidden = true; $('seg').hidden = true; $('who').innerHTML = '';
+  stageHtml(`<div class="empty"><h2>Can’t reach Spotify</h2><p>${esc(msg)}</p><button class="big" id="retry">Try again</button></div>`);
+  $('retry').onclick = start;
+}
 function drawLogin(err){
   $('app').hidden = true; $('seg').hidden = true; $('who').innerHTML = '';
   stageHtml(`<div class="empty"><h2>Which songs are really your favourites?</h2>
@@ -177,13 +230,25 @@ function drawLogin(err){
   $('login').onclick = login;
   if ($('chg')) $('chg').onclick = () => { store.del('showdown.clientId'); drawSetup(); };
 }
+const embedId = id => /^[A-Za-z0-9]{10,40}$/.test(id) ? id : '';
 function cardHtml(it, i){
   const u = safeUrl(it.url);
   return `<div class="side"><button class="card" data-i="${i}" aria-label="Pick ${esc(it.name)}">
     <div class="art" style="${tile(it)}" aria-hidden="true">${artIn(it)}</div>
     <div><h2>${esc(it.name)}</h2><p>${subOf(it)}</p></div>
-    <div class="meta"><span>${it.n ? `${Math.round(it.r)} pts · ${it.w}–${it.l}` : 'New'}</span><span class="key">${i ? '→' : '←'}</span></div>
-  </button>${u ? `<a class="open" href="${esc(u)}" target="_blank" rel="noopener">Play on Spotify</a>` : ''}</div>`;
+    <div class="meta"><span>${it.n ? `${Math.round(it.r)} pts · ${it.w}–${it.l}` : 'New'}</span><kbd>${i ? '→' : '←'}</kbd></div>
+  </button>
+  <div class="links">${embedId(it.id) ? `<button class="lnk" data-listen="${i}">▶ Listen</button>` : ''}${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">Open in Spotify</a>` : ''}<button class="lnk" data-drop="${i}" title="Remove it from your ranking">Don’t know it</button></div></div>`;
+}
+let playing = -1;
+function listen(i){
+  const it = pair?.[i], box = $('player'); if (!it || !box) return;
+  document.querySelectorAll('[data-listen]').forEach(b => b.textContent = '▶ Listen');
+  if (playing === i) { playing = -1; box.innerHTML = ''; return; }
+  playing = i;
+  document.querySelector(`[data-listen="${i}"]`).textContent = '■ Close player';
+  const type = S.mode === 'track' ? 'track' : 'album';
+  box.innerHTML = `<iframe title="Spotify player for ${esc(it.name)}" src="https://open.spotify.com/embed/${type}/${embedId(it.id)}?utm_source=generator&theme=0" height="80" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>`;
 }
 function drawStage(){
   const L = list();
@@ -193,17 +258,31 @@ function drawStage(){
       <button class="big" id="quick">${S.mode === 'track' ? 'Add my top 50 songs' : 'Add my saved albums'}</button></div>`);
     $('quick').onclick = async e => {
       e.target.disabled = true; e.target.textContent = 'Loading…';
-      try { const r = await SOURCES[S.mode][S.mode === 'track' ? 1 : 0].run(); uniq(r.list || r).forEach(add); save(); next(); }
-      catch (err) { e.target.disabled = false; e.target.textContent = 'Try again'; status(err.message, true); }
+      // Try the best source first, then fall back (new accounts have no top songs yet).
+      const order = S.mode === 'track' ? [1, 2, 0, 3, 4] : [0, 1, 2];
+      try {
+        for (const i of order) { const r = await SOURCES[S.mode][i].run(); uniq(r.list || r).forEach(add); if (list().length >= 2) break; }
+        save();
+        if (list().length >= 2) return next();
+        stageHtml(`<div class="empty"><h2>Not enough to rank yet</h2><p>Spotify doesn’t have enough listening history or saved ${word()} for you yet. Search for ${word()} in the panel below and add at least two.</p></div>`);
+        drawRank();
+      } catch (err) {
+        if (!S) return drawLogin(err.message);
+        e.target.disabled = false; e.target.textContent = 'Try again'; status(err.message, true);
+        e.target.insertAdjacentHTML('afterend', `<p class="err" style="margin-top:14px">${esc(err.message)}</p>`);
+      }
     };
     return;
   }
   if (!pair || !P().items[pair[0].id] || !P().items[pair[1].id]) pickPair();
   const n = L.length, goal = Math.round(n * Math.log2(n) * 1.2), done = P().count, pct = Math.min(100, done / goal * 100);
-  stageHtml(`<div class="duel">${cardHtml(pair[0],0)}<div class="vs">VS</div>${cardHtml(pair[1],1)}</div>
-    <div class="acts"><button id="tie">Can’t decide <small>(↓)</small></button><button id="skip">Skip <small>(space)</small></button><button id="undo" ${P().hist.length ? '' : 'disabled'}>Undo <small>(Z)</small></button></div>
+  playing = -1;
+  stageHtml(`<div class="duel">${cardHtml(pair[0],0)}<div class="vs">VS</div>${cardHtml(pair[1],1)}</div><div class="player" id="player"></div>
+    <div class="acts"><button id="tie">Can’t decide <kbd>T</kbd></button><button id="skip">Skip <kbd>S</kbd></button><button id="undo" ${P().hist.length ? '' : 'disabled'}>Undo <kbd>Z</kbd></button></div>
     <div class="prog">${done} of about ${goal} picks for a solid ranking of ${n} ${word()}${pct >= 100 ? ' — done, but more picks keep sharpening it' : ''}<div class="bar"><i style="width:${pct}%"></i></div></div>`);
   document.querySelectorAll('.card').forEach(c => c.onclick = () => choose(+c.dataset.i));
+  document.querySelectorAll('[data-listen]').forEach(b => b.onclick = () => listen(+b.dataset.listen));
+  document.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { const it = pair?.[+b.dataset.drop]; if (it && !busy) removeItem(it.id); });
   $('tie').onclick = () => choose(null); $('skip').onclick = next; $('undo').onclick = undo;
 }
 function drawRank(){
@@ -221,17 +300,17 @@ function drawRank(){
         <span class="sc"><b>${Math.round(it.r)}</b>${it.w}–${it.l}${it.n < 3 ? ' · settling' : ''}<br><button class="x" data-del="${esc(it.id)}" aria-label="Remove ${esc(it.name)}">Remove</button></span></li>`;
     }).join('');
 }
-function drawPresets(){ $('presets').innerHTML = SOURCES[S.mode].map((s,i) => `<button data-p="${i}">${s.label}</button>`).join(''); }
+function drawPresets(){ $('presets').innerHTML = SOURCES[S.mode].map((s,i) => `<button data-p="${i}">${s.label}${s.key && pages[s.key] ? ' · next 50' : ''}</button>`).join(''); }
 function drawRes(){
-  const have = P().items, fresh = results.filter(r => !have[r.id]);
+  const keys = new Set(list().map(keyOf)), added = r => has(r, keys), fresh = results.filter(r => !added(r));
   $('res').innerHTML = !results.length ? '' :
     `<div class="head"><span>${results.length} found</span>${fresh.length ? `<button id="addAll">Add all ${fresh.length}</button>` : '<span>All added</span>'}</div>` +
-    results.map((r,i) => `<div class="r"><span class="mini" style="${tile(r)}" aria-hidden="true">${artIn(r)}</span><span class="nm">${esc(r.name)}<small>${esc(r.artists)}</small></span>${have[r.id] ? '<span class="sub" style="margin:0">Added</span>' : `<button data-add="${i}">Add</button>`}</div>`).join('');
-  if ($('addAll')) $('addAll').onclick = () => { fresh.forEach(add); after(); };
+    results.map((r,i) => `<div class="r"><span class="mini" style="${tile(r)}" aria-hidden="true">${artIn(r)}</span><span class="nm">${esc(r.name)}<small>${esc(r.artists)}</small></span>${added(r) ? '<span class="sub" style="margin:0">Added</span>' : `<button data-add="${i}">Add</button>`}</div>`).join('');
+  if ($('addAll')) $('addAll').onclick = () => { const n = fresh.filter(add).length; after(); status(`Added ${n} ${word()}.`); };
 }
 function drawWho(){
   $('who').innerHTML = `<span>${esc(ME.display_name || ME.id)}</span><button id="logout">Log out</button>`;
-  $('logout').onclick = () => { logout(); drawLogin(); };
+  $('logout').onclick = () => { logout(); status(''); drawLogin(); };
 }
 function draw(){
   $('mTrack').setAttribute('aria-pressed', S.mode === 'track');
@@ -240,9 +319,12 @@ function draw(){
 }
 
 /* ================= adding music ================= */
-function add(r){ if (!P().items[r.id]) P().items[r.id] = {...r, r:1500, n:0, w:0, l:0}; }
+function add(r){ if (!r || has(r)) return false; P().items[r.id] = {...r, r:1500, n:0, w:0, l:0}; return true; }
 function after(){ save(); drawRes(); draw(); }
-function status(t, bad){ $('status').textContent = t; $('status').className = 'status' + (bad ? ' bad' : ''); }
+function status(t, bad, act){
+  $('status').textContent = t; $('status').className = 'status' + (bad ? ' bad' : '');
+  if (act) { const b = document.createElement('button'); b.className = 'lnk'; b.textContent = act.label; b.onclick = () => { b.remove(); act.fn(); }; $('status').append(' ', b); }
+}
 async function runSource(i){
   const src = SOURCES[S.mode][i];
   status('Loading ' + src.label.toLowerCase() + '…'); results = []; drawRes();
@@ -250,8 +332,8 @@ async function runSource(i){
     const r = await src.run();
     results = uniq(r.list || r);
     status(results.length ? (r.note || `Found ${results.length}.`) + ' Add the ones you want to rank.' : 'Nothing found there yet.');
-    drawRes();
-  } catch (e) { status(e.message, true); if (!TOK) drawLogin(e.message); }
+    drawPresets(); drawRes();
+  } catch (e) { if (!S) return drawLogin(e.message); status(e.message, true); }
 }
 async function search(q){
   status('Searching…'); results = []; drawRes();
@@ -260,7 +342,7 @@ async function search(q){
     results = uniq(S.mode === 'track' ? j.tracks.items.map(fromTrack) : j.albums.items.map(fromAlbum));
     status(results.length ? `Top ${results.length} matches.` : 'No matches.');
     drawRes();
-  } catch (e) { status(e.message, true); }
+  } catch (e) { if (!S) return drawLogin(e.message); status(e.message, true); }
 }
 
 /* ================= events ================= */
@@ -270,7 +352,7 @@ $('mAlbum').onclick = () => setMode('album');
 $('presets').onclick = e => { const b = e.target.closest('[data-p]'); if (b) runSource(+b.dataset.p); };
 $('sform').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) search(q); };
 $('res').addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) { add(results[+b.dataset.add]); after(); } });
-$('rank').onclick = e => { const b = e.target.closest('[data-del]'); if (b) { delete P().items[b.dataset.del]; if (pair?.some(x => x.id === b.dataset.del)) pair = null; save(); draw(); } };
+$('rank').onclick = e => { const b = e.target.closest('[data-del]'); if (b) removeItem(b.dataset.del); };
 $('filter').oninput = drawRank;
 $('reset').onclick = () => { list().forEach(x => Object.assign(x, {r:1500, n:0, w:0, l:0})); P().hist = []; P().count = 0; pair = null; save(); draw(); status('Scores reset. Your list is kept.'); };
 $('clear').onclick = e => {
@@ -287,22 +369,27 @@ $('export').onclick = () => {
   a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], {type:'application/json'}));
   a.download = 'song-showdown-backup.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
+$('restore').onclick = () => $('import').click();
 $('import').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
-  try {
-    const j = JSON.parse(await f.text());
-    if (j?.v !== 2 || !j.track || !j.album) throw 0;
-    S = j; pair = null; save(); drawPresets(); draw(); status('Backup restored.');
-  } catch { status('That file isn’t a Song showdown backup.', true); }
-  e.target.value = '';
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  let j;
+  try { j = clean(JSON.parse(await f.text()), false); }
+  catch { return status('That file isn’t a Song showdown backup. Nothing was changed.', true); }
+  const apply = () => { S = j; pair = null; save(); drawPresets(); draw(); status(`Backup restored: ${Object.keys(j.track.items).length} songs, ${Object.keys(j.album.items).length} albums.`); };
+  const now = Object.keys(S.track.items).length + Object.keys(S.album.items).length;
+  if (!now) return apply();
+  status(`This replaces your current ${Object.keys(S.track.items).length} songs and ${Object.keys(S.album.items).length} albums.`, false, {label:'Replace them', fn:apply});
 };
+// Shortcuts avoid Space and the up/down arrows so the page still scrolls normally.
 document.addEventListener('keydown', e => {
-  if (!S || e.target.matches('input') || !pair || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'ArrowLeft' || e.key === '1') { e.preventDefault(); choose(0); }
-  else if (e.key === 'ArrowRight' || e.key === '2') { e.preventDefault(); choose(1); }
-  else if (e.key === 'ArrowDown' || e.key === '=') { e.preventDefault(); choose(null); }
-  else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); next(); }
-  else if (e.key === 'z' || e.key === 'Z') undo();
+  if (!S || !pair || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === '1') { e.preventDefault(); choose(0); }
+  else if (k === 'arrowright' || k === '2') { e.preventDefault(); choose(1); }
+  else if (k === 't' || k === '=') choose(null);
+  else if (k === 's') next();
+  else if (k === 'z') undo();
 });
 document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.remove(); }, true);
 
@@ -311,7 +398,8 @@ async function start(){
   if (!clientId()) return drawSetup();
   try { await handleRedirect(); } catch (e) { return drawLogin(e.message); }
   if (!TOK) return drawLogin();
-  try { ME = await api('/me'); } catch (e) { logout(); return drawLogin(e.message); }
+  try { ME = await api('/me'); }
+  catch (e) { if (e instanceof NetError) return drawOffline(e.message); logout(); return drawLogin(e.message); }
   loadState();
   $('app').hidden = false; $('seg').hidden = false;
   drawWho(); drawPresets(); draw();

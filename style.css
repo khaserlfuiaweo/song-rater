@@ -22,9 +22,9 @@ h1{font-size:clamp(26px,4vw,40px);line-height:1.05;margin:0;font-weight:900;lett
 .seg button{background:transparent;border:0;color:#f6ecf9;min-height:40px}
 .seg button[aria-pressed=true]{background:#ff6a45;color:#1b0b10}
 .stage{background:var(--stage);color:#f6ecf9;padding:8px 0 36px}
-.duel{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:18px;align-items:center;max-width:900px;margin:0 auto}
+.duel{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:18px;align-items:start;max-width:900px;margin:0 auto}
+.duel .vs{align-self:start;margin-top:clamp(80px,18vw,200px)}
 .side{display:grid;gap:8px}
-.open{font-size:13px;color:#cdb9d6;text-align:center}
 .vs{font-weight:900;font-size:28px;color:#ff6a45;text-align:center}
 .card{all:unset;box-sizing:border-box;cursor:pointer;display:grid;gap:12px;padding:16px;border-radius:22px;background:#ffffff0d;border:2px solid #ffffff1a;transition:transform .15s,border-color .15s,background .15s}
 .card:hover{border-color:#ff6a45;background:#ff6a4514;transform:translateY(-3px)}
@@ -36,7 +36,13 @@ h1{font-size:clamp(26px,4vw,40px);line-height:1.05;margin:0;font-weight:900;lett
 .card h2{margin:0;font-size:clamp(19px,2.4vw,28px);line-height:1.1;font-weight:800;overflow-wrap:anywhere}
 .card p{margin:0;color:#cdb9d6;font-size:15px;overflow-wrap:anywhere}
 .card .meta{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:#a995b3}
-.card .key{border:1px solid #ffffff33;border-radius:6px;padding:0 6px}
+.links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 14px;font-size:13px;color:#cdb9d6}
+.lnk{all:unset;cursor:pointer;text-decoration:underline;text-underline-offset:3px;padding:6px 2px;font-size:13px}
+.lnk:hover{color:#ff8466}.lnk:focus-visible{outline:2px solid #b48cff;outline-offset:2px}
+.status .lnk{color:var(--acc);font-weight:700;font-size:14px}
+.player{max-width:900px;margin:0 auto}.player iframe{display:block;width:100%;border:0;border-radius:12px;margin-top:14px}
+kbd{font:inherit;font-size:12px;border:1px solid #ffffff33;border-radius:6px;padding:0 6px;opacity:.8}
+@media (hover:none){kbd{display:none}}
 .acts{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:20px}
 .acts button{background:#ffffff12;border-color:#ffffff26;color:#f6ecf9}
 .prog{margin:18px auto 0;max-width:560px;font-size:14px;color:#cdb9d6;text-align:center}
