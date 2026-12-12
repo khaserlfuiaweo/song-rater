@@ -116,4 +116,7 @@ dialog.dlg::backdrop{background:#0b0510b3}
 .chk input{width:20px;height:20px;margin:0;accent-color:var(--acc)}
 .dlg .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:12px}
 .dlg .big{min-height:48px;font-size:16px}
+dialog.dlg{overflow:auto}
+.shot{margin:14px 0 0;border-radius:12px;background:#1d0f28;min-height:160px;display:grid;place-items:center}
+.shot img{display:block;width:100%;max-height:56vh;object-fit:contain;border-radius:12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

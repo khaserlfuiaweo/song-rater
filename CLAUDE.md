@@ -42,6 +42,9 @@ The ranking is binary insertion, not scores. State `S` (version 3):
 - Everything loaded from storage or a backup file goes through `clean()`, which
   rebuilds and validates it. If you change the shape of `S`, bump `v` and teach
   `clean()` to convert the old shape.
+- The share picture is drawn on a canvas (`drawTopPicture`). Covers load with
+  `crossOrigin = 'anonymous'`: Spotify's image server allows it. Without that the
+  canvas can't be exported.
 - Spotify text goes into HTML only through `esc()`. URLs only through `safeUrl()`.
   Song ids in embed URLs only through `embedId()`.
 - Keyboard shortcuts: ← → pick, T can't decide, S later, Z undo. Don't use Space

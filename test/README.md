@@ -37,6 +37,8 @@ Changes to `app.js` and `style.css` need nothing: the test page uses the real fi
 - Undo, Can't decide, Later, Re-rank, Remove and its Undo.
 - Save as playlist: the first save (Agree and Cancel), saving again (it should
   update the same playlist), and more than 100 songs.
+- Share top 10: the picture shows covers and trims long names; with fewer than
+  10 songs ranked it says top 3, top 5 and so on.
 - Reload in the middle of ranking: it should carry on where you left off.
 - Each scenario in the Fake Spotify box shows a clear message, not a blank screen.
 - A phone-sized window has no sideways scrolling.

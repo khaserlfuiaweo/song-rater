@@ -42,6 +42,7 @@
       <div class="res" id="res"></div>
       <div class="foot">
         <button id="savePl">Save as playlist</button>
+        <button id="shareBtn">Share top 10</button>
         <button id="copy">Copy ranking</button>
         <button id="export">Back up</button>
         <button id="restore">Restore</button><input id="import" type="file" accept=".json,application/json" hidden>
@@ -66,6 +67,14 @@
     <p class="status" id="plStatus" role="status"></p>
     <div class="row"><button type="button" id="plCancel">Cancel</button><button class="big" id="plGo">Save to Spotify</button></div>
   </form>
+</dialog>
+
+<dialog class="dlg" id="share" aria-labelledby="shTitle">
+  <h3 id="shTitle">Share your top 10</h3>
+  <p class="sub" id="shSub"></p>
+  <div class="shot" id="shShot"></div>
+  <p class="status" id="shStatus" role="status"></p>
+  <div class="row"><button type="button" id="shClose">Close</button><button id="shCopy" hidden>Copy picture</button><button id="shSave">Download</button><button class="big" id="shGo" hidden>Share</button></div>
 </dialog>
 
 <div class="snack" id="snack" role="status" aria-live="polite"></div>

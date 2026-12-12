@@ -304,7 +304,8 @@ function shuffle(a){ for (let i = a.length - 1; i > 0; i--) { const j = Math.flo
 /* ================= drawing ================= */
 function hue(s){ let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h % 360; }
 const tile = it => { const h = hue(it.album || it.name); return `background:linear-gradient(140deg,hsl(${h} 75% 58%),hsl(${(h+70)%360} 65% 32%))`; };
-const letter = it => esc([...String(it.name).replace(/^[^\p{L}\p{N}]+/u, '')][0] || '♪');
+const firstChar = it => [...String(it.name).replace(/^[^\p{L}\p{N}]+/u, '')][0] || '♪';
+const letter = it => esc(firstChar(it));
 const artIn = it => letter(it) + (safeUrl(it.img) ? `<img src="${esc(it.img)}" alt="" loading="lazy">` : '');
 const subOf = it => `${esc(it.artists)}${it.album ? ' · ' + esc(it.album) : ''}`;
 const mini = it => `<span class="mini" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span>`;
@@ -425,9 +426,9 @@ function drawDone(){
   stageHtml(`<div class="empty done"><h2>All ${n} songs ranked</h2>
     <p>Your top ${best.length}. The full list is below.</p>
     <ol class="podium">${best.map((it, i) => `<li><span class="art" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span><span class="pn">#${i + 1}</span><b>${esc(it.name)}</b><small>${esc(it.artists)}</small></li>`).join('')}</ol>
-    <div class="row"><button class="big" id="dc">Double-check the order</button><button class="ghost" id="savePl2">${S.playlist ? 'Update my Spotify playlist' : 'Save as Spotify playlist'}</button><button class="ghost" id="more">Add more songs</button></div>
+    <div class="row"><button class="big" id="share2">Share my top ${Math.min(10, n)}</button><button class="ghost" id="dc">Double-check the order</button><button class="ghost" id="savePl2">${S.playlist ? 'Update my Spotify playlist' : 'Save as Spotify playlist'}</button><button class="ghost" id="more">Add more songs</button></div>
     <p class="hint">Double-check goes down your list comparing neighbours (at least ${plural(n - 1, 'pick')}) and fixes any you disagree with.${H.length ? ' <button class="lnk" id="undoLast">Undo last pick</button>' : ''}</p></div>`);
-  $('dc').onclick = startCheck; $('savePl2').onclick = () => openPlaylist();
+  $('dc').onclick = startCheck; $('savePl2').onclick = () => openPlaylist(); $('share2').onclick = openShare;
   $('more').onclick = () => { $('panel').scrollIntoView({behavior:'smooth', block:'start'}); $('q').focus({preventScroll:true}); };
   if ($('undoLast')) $('undoLast').onclick = undo;
 }
@@ -576,6 +577,84 @@ async function savePlaylist(){
   } finally { saving = false; $('plGo').disabled = false; }
 }
 
+/* ================= share a top 10 picture ================= */
+let shareBlob = null, shareUrl = '', shareRun = 0;
+const SITE = location.host + location.pathname.replace(/index\.html$/, '').replace(/\/$/, '');
+const topN = () => Math.min(10, S.order.length);
+const shareName = () => `my-top-${topN()}-songs.png`;
+const shareText = () => `My top ${topN()} songs, ranked on Song showdown: https://${SITE}/`;
+const shStatus = (t, bad) => { $('shStatus').textContent = t; $('shStatus').className = 'status' + (bad ? ' bad' : ''); };
+// Spotify's image server allows use in a canvas (CORS); a cover that won't load gets the colour tile instead.
+const loadImg = src => new Promise(res => {
+  if (!safeUrl(src)) return res(null);
+  const im = new Image(), t = setTimeout(() => res(null), 6000);
+  im.crossOrigin = 'anonymous';
+  im.onload = () => { clearTimeout(t); res(im); };
+  im.onerror = () => { clearTimeout(t); res(null); };
+  im.src = src;
+});
+const clipText = (x, text, max) => {
+  if (x.measureText(text).width <= max) return text;
+  const ch = [...text]; while (ch.length && x.measureText(ch.join('') + '…').width > max) ch.pop();
+  return ch.join('').trimEnd() + '…';
+};
+async function drawTopPicture(){
+  const songs = S.order.slice(0, 10).map(id => S.items[id]), n = songs.length;
+  const W = 1080, PAD = 72, ROW = 94, TOP = 296, H = TOP + n * ROW + 124, F = 'Archivo, system-ui, sans-serif';
+  await Promise.all(['900 76px', '800 34px', '500 26px'].map(f => document.fonts?.load(`${f} Archivo`)?.catch(() => {})));
+  const imgs = await Promise.all(songs.map(it => loadImg(it.img)));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), box = (a, b, w, h, r) => { x.beginPath(); x.roundRect ? x.roundRect(a, b, w, h, r) : x.rect(a, b, w, h); };
+  let g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#2b1342'); g.addColorStop(1, '#12081a');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  g = x.createRadialGradient(W - 110, 40, 0, W - 110, 40, 640); g.addColorStop(0, 'rgba(255,106,69,.30)'); g.addColorStop(1, 'rgba(255,106,69,0)');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#ff6a45'; x.font = `800 26px ${F}`; x.letterSpacing = '5px'; x.fillText('SONG SHOWDOWN', PAD, 108); x.letterSpacing = '0px';
+  x.fillStyle = '#f6ecf9'; x.font = `900 76px ${F}`; x.fillText(n === 1 ? 'My top song' : `My top ${n} songs`, PAD, 192);
+  x.fillStyle = '#b7a4bf'; x.font = `500 28px ${F}`; x.fillText(`Picked two at a time · ${new Date().toLocaleDateString(undefined, {dateStyle:'long'})}`, PAD, 242);
+  songs.forEach((it, i) => {
+    const cs = 74, cx = PAD + 78, cy = TOP + i * ROW, tx = cx + cs + 26, tw = W - PAD - tx;
+    x.fillStyle = i < 3 ? '#ff6a45' : '#8f7a99'; x.font = `900 40px ${F}`; x.textAlign = 'right'; x.fillText(String(i + 1), PAD + 54, cy + 52); x.textAlign = 'left';
+    x.save(); box(cx, cy, cs, cs, 12); x.clip();
+    if (imgs[i]) x.drawImage(imgs[i], cx, cy, cs, cs);
+    else {
+      const h = hue(it.album || it.name), t = x.createLinearGradient(cx, cy, cx + cs, cy + cs);
+      t.addColorStop(0, `hsl(${h} 75% 58%)`); t.addColorStop(1, `hsl(${(h + 70) % 360} 65% 32%)`);
+      x.fillStyle = t; x.fillRect(cx, cy, cs, cs);
+      x.fillStyle = 'rgba(255,255,255,.85)'; x.font = `900 36px ${F}`; x.textAlign = 'center'; x.fillText(firstChar(it), cx + cs / 2, cy + cs / 2 + 13); x.textAlign = 'left';
+    }
+    x.restore();
+    x.fillStyle = '#f6ecf9'; x.font = `800 34px ${F}`; x.fillText(clipText(x, it.name, tw), tx, cy + 34);
+    x.fillStyle = '#b7a4bf'; x.font = `500 26px ${F}`; x.fillText(clipText(x, it.artists, tw), tx, cy + 68);
+  });
+  x.fillStyle = 'rgba(255,255,255,.14)'; x.fillRect(PAD, H - 92, W - 2 * PAD, 2);
+  x.fillStyle = '#b7a4bf'; x.font = `500 24px ${F}`; x.fillText('Rank your own songs', PAD, H - 44);
+  x.fillStyle = '#f6ecf9'; x.font = `800 24px ${F}`; x.textAlign = 'right'; x.fillText(SITE, W - PAD, H - 44); x.textAlign = 'left';
+  return new Promise(res => c.toBlob(res, 'image/png'));
+}
+async function openShare(){
+  const n = topN(); if (!n) return snack('Rank a few songs first.');
+  const run = ++shareRun, waiting = (S.job ? 1 : 0) + S.queue.length;
+  $('shTitle').textContent = n === 1 ? 'Share your top song' : `Share your top ${n}`;
+  $('shSub').textContent = waiting ? `${plural(waiting, 'song')} still waiting to be ranked, so this could change.` : 'Send it to friends or save the picture.';
+  $('shShot').innerHTML = '';
+  ['shGo', 'shCopy', 'shSave'].forEach(id => $(id).disabled = true);
+  shStatus('Making your picture…');
+  if (!$('share').open) $('share').showModal();
+  let blob = null; try { blob = await drawTopPicture(); } catch {}
+  if (run !== shareRun || !S) return;
+  if (!blob) return shStatus('Couldn’t make the picture. Try again.', true);
+  shareBlob = blob; URL.revokeObjectURL(shareUrl); shareUrl = URL.createObjectURL(blob);
+  const img = new Image(); img.src = shareUrl;
+  img.alt = `My top ${n} songs: ` + S.order.slice(0, n).map((id, i) => `${i + 1}. ${S.items[id].name} by ${S.items[id].artists}`).join('; ');
+  $('shShot').append(img);
+  let canShare = false; try { canShare = !!navigator.canShare?.({files:[new File([blob], shareName(), {type:'image/png'})]}); } catch {}
+  $('shGo').hidden = !canShare;
+  $('shCopy').hidden = !(window.ClipboardItem && navigator.clipboard?.write);
+  ['shGo', 'shCopy', 'shSave'].forEach(id => $(id).disabled = false);
+  shStatus('');
+}
+
 /* ================= events ================= */
 $('presets').onclick = e => { const b = e.target.closest('[data-p]'); if (b) runSource(+b.dataset.p); };
 $('sform').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) search(q); };
@@ -585,6 +664,17 @@ $('wait').onclick = e => { const b = e.target.closest('[data-del]'); if (b) remo
 $('filter').oninput = drawRank;
 $('dcheck').onclick = startCheck;
 $('savePl').onclick = () => openPlaylist();
+$('shareBtn').onclick = openShare;
+$('shClose').onclick = () => $('share').close();
+$('shSave').onclick = () => { if (!shareBlob) return; const a = document.createElement('a'); a.href = shareUrl; a.download = shareName(); a.click(); };
+$('shCopy').onclick = async () => {
+  try { await navigator.clipboard.write([new ClipboardItem({'image/png':shareBlob})]); shStatus('Picture copied. Paste it into a chat or post.'); }
+  catch { shStatus('Couldn’t copy it. Use Download instead.', true); }
+};
+$('shGo').onclick = async () => {
+  try { await navigator.share({files:[new File([shareBlob], shareName(), {type:'image/png'})], text:shareText()}); }
+  catch (e) { if (e.name !== 'AbortError') shStatus('Sharing didn’t work here. Use Download instead.', true); }
+};
 $('plForm').onsubmit = e => { e.preventDefault(); savePlaylist(); };
 $('plCancel').onclick = () => { if (!saving) $('pl').close(); };
 $('pl').addEventListener('cancel', e => { if (saving) e.preventDefault(); });
@@ -630,7 +720,7 @@ $('import').onchange = async e => {
 };
 // Shortcuts avoid Space and the up/down arrows so the page still scrolls normally.
 document.addEventListener('keydown', e => {
-  if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey || $('pl').open) return;
+  if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey || $('pl').open || $('share').open) return;
   if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const k = e.key.toLowerCase();
   if (k === 'z') return undo();

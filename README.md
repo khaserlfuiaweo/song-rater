@@ -18,6 +18,8 @@ near the middle of the half it belongs in, and so on until its spot is found.
 - **Re-rank** on any song places it again with fresh picks.
 - **Save as playlist** puts your ranking (all of it, or your top 10, 25, 50 or
   100) in a Spotify playlist, best first. Saving again updates the same playlist.
+- **Share top 10** makes a picture of your top 10 with their covers. On a phone it
+  opens the share menu; on a computer you can copy or download it.
 
 It's a static site (HTML, CSS, JavaScript) with no server. You log in with Spotify
 using the Authorization Code + PKCE flow, so no client secret is needed. Rankings
