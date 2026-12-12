@@ -84,6 +84,11 @@ ol.rank li{display:grid;grid-template-columns:2.4em 48px minmax(0,1fr) auto;gap:
 ol.rank li.just{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 9%,var(--panel))}
 ol.rank li.none{display:block;color:var(--mute);font-size:14px}
 .wait{margin-top:22px}
+.more{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
+.savewarn{position:sticky;top:0;z-index:8;background:#ffd76a;color:#1b0b10;font-size:15px;padding:12px 0}
+.savewarn .wrap{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}
+.savewarn span{flex:1 1 320px}
+.savewarn button{background:#1b0b10;color:#fff;border-color:#1b0b10}
 .wait summary{cursor:pointer;font-weight:700;padding:8px 0;min-height:44px;display:flex;align-items:center}
 .wait ol.rank li{grid-template-columns:48px minmax(0,1fr) auto}
 @media(max-width:520px){ol.rank li{gap:10px;grid-template-columns:1.8em 44px minmax(0,1fr) auto}.wait ol.rank li{grid-template-columns:44px minmax(0,1fr) auto}.mini{width:44px;height:44px}.x .tx{display:none}.x{width:40px;padding:0;font-size:15px}.ops{flex-wrap:nowrap}}

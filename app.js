@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store = {
   get(k){ try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
   del(k){ try { localStorage.removeItem(k); } catch {} }
 };
 const safeUrl = u => typeof u === 'string' && u.startsWith('https://') ? u : '';
@@ -169,7 +169,15 @@ const norm = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const keyOf = r => norm(r.name) + '|' + norm(r.artists);
 // The same song often exists twice on Spotify (single and album release): treat same title + artists as one song.
 const has = (r, keys) => S.items[r.id] || (keys || new Set(Object.values(S.items).map(keyOf))).has(keyOf(r));
-function save(){ S.t = Date.now(); store.set(KEY, S); }
+// The browser can refuse to save (storage full, or blocked). Then a warning stays up until saving works again.
+let saveOk = true;
+function save(){
+  S.t = Date.now();
+  const ok = store.set(KEY, S);
+  if (ok === saveOk) return;
+  saveOk = ok; $('saveWarn').hidden = ok;
+  if (ok) snack('Saving works again. Your ranking is safe.');
+}
 
 /* ================= ranking ================= */
 const steps = n => Math.ceil(Math.log2(n + 1));     // most picks needed to slot one song into a list of n
@@ -436,24 +444,36 @@ const nameHtml = (it, tag) => { const u = safeUrl(it.url);
   return `<span class="nm">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(it.name)}</a>` : esc(it.name)}${tag ? ` <em>${tag}</em>` : ''}<small>${subOf(it)}</small></span>`; };
 const reBtn = it => `<button class="x" data-re="${esc(it.id)}" aria-label="Re-rank ${esc(it.name)}" title="Rank this song again with a few new picks"><span aria-hidden="true">↻</span><span class="tx">Re-rank</span></button>`;
 const delBtn = it => `<button class="x" data-del="${esc(it.id)}" aria-label="Remove ${esc(it.name)}" title="Remove"><span aria-hidden="true">✕</span><span class="tx">Remove</span></button>`;
+// Long lists are drawn 200 rows at a time, and only redrawn when something in them changed,
+// so picking stays quick with thousands of songs.
+const PAGE = 200;
+let rankKey = '', shown = PAGE;
 function drawRank(){
   const f = $('filter').value.trim().toLowerCase(), waiting = [S.job?.id, ...S.queue].filter(Boolean), n = S.order.length;
+  const key = [KEY, S.order.join(), waiting.join(), lastPlaced, f, shown, !!S.check, S.playlist?.name, S.playlist?.at].join('|');
+  if (key === rankKey) return;
+  rankKey = key;
   $('rkSub').textContent = n ? `${plural(n, 'song')} ranked, best first.${waiting.length ? ` ${waiting.length} more waiting.` : ''}`
     : waiting.length ? `${plural(waiting.length, 'song')} waiting to be ranked.` : 'Nothing here yet. Add songs from the panel.';
   const rows = S.order.map((id, i) => [S.items[id], i]).filter(([it]) => !f || (it.name + ' ' + it.artists + ' ' + it.album).toLowerCase().includes(f));
-  $('rank').innerHTML = rows.map(([it, i]) => `<li${it.id === lastPlaced ? ' class="just"' : ''}><span class="no">${i + 1}</span>${mini(it)}${nameHtml(it)}
+  $('rank').innerHTML = rows.slice(0, shown).map(([it, i]) => `<li${it.id === lastPlaced ? ' class="just"' : ''}><span class="no">${i + 1}</span>${mini(it)}${nameHtml(it)}
     <span class="ops">${reBtn(it)}${delBtn(it)}</span></li>`).join('')
     || (f && n ? `<li class="none">No ranked songs match “${esc(f)}”.</li>` : '');
+  const rest = rows.length - shown;
+  $('rkMore').hidden = rest <= 0;
+  $('rkNext').textContent = `Show ${Math.min(PAGE, rest)} more`;
+  $('rkAll').textContent = `Show all ${rows.length}`; $('rkAll').hidden = rest <= PAGE;
   $('waitBox').hidden = !waiting.length;
   $('waitSum').textContent = `Waiting to be ranked (${waiting.length})`;
-  $('wait').innerHTML = waiting.map(id => S.items[id]).map(it => `<li>${mini(it)}${nameHtml(it, it.id === S.job?.id ? 'ranking now' : '')}
-    <span class="ops">${delBtn(it)}</span></li>`).join('');
+  $('wait').innerHTML = waiting.slice(0, PAGE).map(id => S.items[id]).map(it => `<li>${mini(it)}${nameHtml(it, it.id === S.job?.id ? 'ranking now' : '')}
+    <span class="ops">${delBtn(it)}</span></li>`).join('') + (waiting.length > PAGE ? `<li class="none">…and ${waiting.length - PAGE} more.</li>` : '');
   $('dcheck').hidden = !(n >= 2 && !waiting.length && !S.check);
   const pl = S.playlist;
   $('plInfo').innerHTML = pl ? `Last saved to the Spotify playlist ${pl.url ? `<a href="${esc(pl.url)}" target="_blank" rel="noopener">${esc(pl.name)}</a>` : esc(pl.name)}${pl.at ? ' on ' + esc(new Date(pl.at).toLocaleDateString(undefined, {dateStyle:'medium'})) : ''}.` : '';
 }
 function drawPresets(){ $('presets').innerHTML = SOURCES.map((s,i) => `<button data-p="${i}">${s.label}${s.key && pages[s.key] ? ' · next 50' : ''}</button>`).join(''); }
 function drawRes(){
+  if (!results.length) { $('res').innerHTML = ''; return; }
   const keys = new Set(Object.values(S.items).map(keyOf)), added = r => has(r, keys), fresh = results.filter(r => !added(r));
   $('res').innerHTML = !results.length ? '' :
     `<div class="head"><span>${results.length} found</span>${fresh.length ? `<button id="addAll">Add all ${fresh.length}</button>` : '<span>All added</span>'}</div>` +
@@ -661,7 +681,10 @@ $('sform').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); 
 $('res').addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) { add(results[+b.dataset.add]); after(); } });
 $('rank').onclick = e => { const b = e.target.closest('[data-del],[data-re]'); if (!b) return; if (b.dataset.del) removeItem(b.dataset.del); else rerankOne(b.dataset.re); };
 $('wait').onclick = e => { const b = e.target.closest('[data-del]'); if (b) removeItem(b.dataset.del); };
-$('filter').oninput = drawRank;
+$('filter').oninput = () => { shown = PAGE; drawRank(); };
+$('rkNext').onclick = () => { shown += PAGE; drawRank(); };
+$('rkAll').onclick = () => { shown = Infinity; drawRank(); };
+$('warnBackup').onclick = () => $('export').click();
 $('dcheck').onclick = startCheck;
 $('savePl').onclick = () => openPlaylist();
 $('shareBtn').onclick = openShare;

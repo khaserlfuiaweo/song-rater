@@ -10,6 +10,10 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="savewarn" id="saveWarn" role="alert" hidden><div class="wrap">
+  <span><b>Your latest picks aren’t being saved.</b> This browser is out of space for this site, or is blocking storage. Back up your ranking now so nothing is lost, then remove songs you don’t need.</span>
+  <button id="warnBackup">Back up now</button>
+</div></div>
 <header><div class="wrap top">
   <h1>Song showdown</h1>
   <span id="who" class="who"></span>
@@ -27,6 +31,7 @@
     <p class="sub" id="rkSub"></p>
     <div class="tools"><input id="filter" type="search" placeholder="Filter the list" aria-label="Filter the ranking"><button id="dcheck" hidden>Double-check the order</button></div>
     <ol class="rank" id="rank"></ol>
+    <div class="more" id="rkMore" hidden><button id="rkNext">Show more</button><button id="rkAll">Show all</button></div>
     <details class="wait" id="waitBox" hidden><summary id="waitSum"></summary><ol class="rank" id="wait"></ol></details>
   </section>
   <aside>

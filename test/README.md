@@ -20,6 +20,9 @@ Logging in, and allowing playlists the first time you save one, goes to a fake
 Spotify login page with **Agree** and **Cancel**. Saved playlists stay in the
 browser: to see them, open the browser console and run `__playlists()`.
 The `playlistfail` scenario makes a save fail after the first 100 songs.
+The `storagefull` scenario makes the browser refuse to save the ranking: the
+yellow warning bar should appear, and go away when you switch back to `normal`
+and make another pick.
 
 ## After changing index.html
 

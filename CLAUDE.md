@@ -39,6 +39,11 @@ The ranking is binary insertion, not scores. State `S` (version 3):
 - Saved in localStorage as `showdown.v3.<spotify user id>`. Also `showdown.token`,
   `showdown.pkce`, `showdown.clientId`. Older `showdown.v2.*` (Elo) data is migrated
   by `clean()`.
+- `save()` notices when the browser refuses to store the ranking (full or blocked)
+  and shows the yellow warning bar until a save works again. Each song takes about
+  350 characters, so a few thousand songs fit; don't add big fields per song.
+- `drawRank()` skips work when nothing in the list changed (`rankKey`) and draws
+  200 rows at a time. Keep it that way: it is what keeps picks fast with 5,000 songs.
 - Everything loaded from storage or a backup file goes through `clean()`, which
   rebuilds and validates it. If you change the shape of `S`, bump `v` and teach
   `clean()` to convert the old shape.

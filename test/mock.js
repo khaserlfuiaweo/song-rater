@@ -8,6 +8,7 @@
 //   ratelimit  Spotify says slow down (429)
 //   rotate     refresh tokens can only be used once
 //   playlistfail  saving a playlist fails after the first 100 songs
+//   storagefull   the browser refuses to save the ranking (as when storage is full)
 // Logging in goes to test/fake-login.html instead of Spotify. Fake playlists are kept in
 // localStorage "mock.playlists"; open the browser console and run __playlists() to see them.
 (() => {
@@ -17,7 +18,10 @@
   const SP = Storage.prototype, get = SP.getItem, set = SP.setItem, del = SP.removeItem;
   const mapKey = k => String(k).startsWith('showdown.') ? 'test:' + k : k;
   SP.getItem = function(k){ return get.call(this, mapKey(k)); };
-  SP.setItem = function(k, v){ return set.call(this, mapKey(k), v); };
+  SP.setItem = function(k, v){
+    if (String(k).startsWith('showdown.v3') && get.call(this, 'mock.scenario') === 'storagefull') throw new DOMException('Storage is full', 'QuotaExceededError');
+    return set.call(this, mapKey(k), v);
+  };
   SP.removeItem = function(k){ return del.call(this, mapKey(k)); };
   // Log in with a fake token, so the test page skips the real Spotify login.
   if (!localStorage.getItem('showdown.token')) localStorage.setItem('showdown.token', JSON.stringify({access:'good0', refresh:'r0', exp:Date.now() + 3e6}));
@@ -25,7 +29,7 @@
     const box = document.createElement('div');
     box.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:99;background:#fff;color:#111;border:2px solid #111;border-radius:10px;padding:6px 10px;font:13px system-ui;display:flex;gap:8px;align-items:center';
     box.innerHTML = '<b>Fake Spotify</b><select id="mockSc" aria-label="Test scenario" style="font:inherit;min-height:28px">' +
-      ['normal','empty','forbidden','offline','ratelimit','rotate','playlistfail'].map(x => `<option${x === sc() ? ' selected' : ''}>${x}</option>`).join('') +
+      ['normal','empty','forbidden','offline','ratelimit','rotate','playlistfail','storagefull'].map(x => `<option${x === sc() ? ' selected' : ''}>${x}</option>`).join('') +
       '</select><button id="mockReset" style="all:revert;font:inherit;cursor:pointer">Reset test data</button>';
     document.body.append(box);
     box.querySelector('#mockSc').onchange = e => { localStorage.setItem('mock.scenario', e.target.value); location.reload(); };
