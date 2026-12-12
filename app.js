@@ -13,24 +13,31 @@ const safeUrl = u => typeof u === 'string' && u.startsWith('https://') ? u : '';
 const CFG = window.SHOWDOWN_CONFIG || {};
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 const SCOPES = 'user-top-read user-library-read user-read-recently-played';
+const PL_SCOPES = 'playlist-modify-private playlist-modify-public';   // asked for only when saving a playlist
+// The test page swaps in a fake Spotify login (test/fake-login.html).
+const AUTHORIZE = window.SHOWDOWN_TEST?.authorize || 'https://accounts.spotify.com/authorize';
 const clientId = () => String(CFG.clientId || store.get('showdown.clientId') || '').trim();
 let TOK = store.get('showdown.token');
 
 const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const randStr = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return b64url(a).slice(0, n); };
 
-async function login(){
+async function login(playlists){
   const verifier = randStr(64), state = randStr(16);
   store.set('showdown.pkce', {verifier, state});
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  const p = new URLSearchParams({response_type:'code', client_id:clientId(), scope:SCOPES,
+  // Once someone has allowed playlists, keep asking for it so they aren't asked again after logging out.
+  const scope = SCOPES + (playlists || store.get('showdown.plScope') ? ' ' + PL_SCOPES : '');
+  const p = new URLSearchParams({response_type:'code', client_id:clientId(), scope,
     code_challenge_method:'S256', code_challenge:challenge, redirect_uri:REDIRECT, state});
-  location.href = 'https://accounts.spotify.com/authorize?' + p;
+  location.href = AUTHORIZE + '?' + p;
 }
-function logout(){ TOK = null; store.del('showdown.token'); ME = null; S = null; pair = null; results = []; H = []; lastPlaced = null; for (const k in pages) delete pages[k]; }
+const granted = sc => sc.split(' ').every(x => (TOK?.scope || '').split(' ').includes(x));
+function logout(){ TOK = null; store.del('showdown.token'); store.del('showdown.pending'); ME = null; S = null; pair = null; results = []; H = []; lastPlaced = null; for (const k in pages) delete pages[k]; }
 
 class NetError extends Error {}
 class AuthError extends Error {}
+class ScopeError extends Error {}
 const net = (u, o) => fetch(u, o).catch(() => { throw new NetError('Can’t reach Spotify. Check your internet connection and try again.'); });
 
 async function tokenRequest(body){
@@ -38,18 +45,21 @@ async function tokenRequest(body){
     headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(body)});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error_description || j.error || 'Spotify login failed.');
-  TOK = {access:j.access_token, refresh:j.refresh_token || TOK?.refresh, exp:Date.now() + (j.expires_in - 60) * 1000};
+  TOK = {access:j.access_token, refresh:j.refresh_token || TOK?.refresh, exp:Date.now() + (j.expires_in - 60) * 1000,
+    scope:typeof j.scope === 'string' ? j.scope : TOK?.scope || ''};
   store.set('showdown.token', TOK);
+  if (granted(PL_SCOPES)) store.set('showdown.plScope', true);
 }
 async function handleRedirect(){
   const q = new URLSearchParams(location.search);
-  if (!q.has('code') && !q.has('error')) return;
+  if (!q.has('code') && !q.has('error')) return false;
   history.replaceState(null, '', REDIRECT);
   const saved = store.get('showdown.pkce'); store.del('showdown.pkce');
   if (q.get('error')) throw new Error(q.get('error') === 'access_denied' ? 'Login was cancelled.' : 'Spotify login failed: ' + q.get('error'));
   if (!saved || saved.state !== q.get('state')) throw new Error('That login link expired. Please log in again.');
   await tokenRequest({grant_type:'authorization_code', code:q.get('code'), redirect_uri:REDIRECT,
     client_id:clientId(), code_verifier:saved.verifier});
+  return true;
 }
 // One refresh at a time: Spotify rotates refresh tokens, so parallel refreshes would revoke each other.
 let refreshing = null;
@@ -61,17 +71,22 @@ function refresh(){
   })().finally(() => { refreshing = null; });
   return refreshing;
 }
-async function api(path, retry = true){
+// opts: {method, body}. A body is sent as JSON.
+async function api(path, opts = {}, retry = true){
   if (!TOK) throw new AuthError('Please log in first.');
   if (Date.now() > TOK.exp) await refresh();
-  const used = TOK.access;
-  const r = await net('https://api.spotify.com/v1' + path, {headers:{Authorization:'Bearer ' + used}});
-  if (r.status === 401 && retry) { if (TOK?.access === used) await refresh(); return api(path, false); }
+  const used = TOK.access, headers = {Authorization:'Bearer ' + used};
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await net('https://api.spotify.com/v1' + path, {method:opts.method || 'GET', headers,
+    body:opts.body === undefined ? undefined : JSON.stringify(opts.body)});
+  if (r.status === 401 && retry) { if (TOK?.access === used) await refresh(); return api(path, opts, false); }
   if (r.status === 401) { logout(); throw new AuthError('Your session ended. Please log in again.'); }
   if (r.status === 429) throw new Error(`Spotify asked us to slow down. Try again in ${r.headers.get('Retry-After') || 'a few'} seconds.`);
-  if (r.status === 403) throw new AuthError('Spotify refused this account. While the app is in Development Mode, its owner has to add your Spotify account under User Management in the Spotify developer dashboard.');
-  if (!r.ok) throw new Error('Spotify error ' + r.status + '. Try again in a moment.');
-  return r.status === 204 ? null : r.json();
+  const j = await r.text().then(t => t ? JSON.parse(t) : null).catch(() => null);
+  if (r.status === 403 && /scope/i.test(j?.error?.message || '')) throw new ScopeError('Spotify needs your OK before this app can make playlists.');
+  if (r.status === 403) throw new AuthError('Spotify refused this account. While the app is on Spotify’s Personal tier (Development Mode), its owner has to add your Spotify account under User Management in the Spotify developer dashboard.');
+  if (!r.ok) { const e = new Error('Spotify error ' + r.status + '. Try again in a moment.'); e.status = r.status; throw e; }
+  return j;
 }
 
 /* ================= Spotify data → songs ================= */
@@ -135,6 +150,9 @@ function clean(j){
   if (!out.job && c && isInt(c.i) && isInt(c.f) && 0 <= c.i && c.i <= c.f && c.f + 1 < n)
     out.check = {i:c.i, f:c.f, moved:isInt(c.moved) && c.moved > 0 ? c.moved : 0, flip:!!c.flip};
   out.picks = Number.isFinite(j.picks) && j.picks > 0 ? Math.floor(j.picks) : 0;
+  const pl = j.playlist;   // the Spotify playlist this ranking was last saved to
+  if (pl && typeof pl.id === 'string' && /^[A-Za-z0-9]{1,64}$/.test(pl.id) && typeof pl.name === 'string')
+    out.playlist = {id:pl.id, name:pl.name.slice(0, 100), url:safeUrl(pl.url), pub:!!pl.pub, at:Number.isFinite(pl.at) ? pl.at : 0};
   return out;
 }
 function loadState(){
@@ -407,9 +425,9 @@ function drawDone(){
   stageHtml(`<div class="empty done"><h2>All ${n} songs ranked</h2>
     <p>Your top ${best.length}. The full list is below.</p>
     <ol class="podium">${best.map((it, i) => `<li><span class="art" style="${tile(it)}" aria-hidden="true">${artIn(it)}</span><span class="pn">#${i + 1}</span><b>${esc(it.name)}</b><small>${esc(it.artists)}</small></li>`).join('')}</ol>
-    <div class="row"><button class="big" id="dc">Double-check the order</button><button class="ghost" id="more">Add more songs</button></div>
+    <div class="row"><button class="big" id="dc">Double-check the order</button><button class="ghost" id="savePl2">${S.playlist ? 'Update my Spotify playlist' : 'Save as Spotify playlist'}</button><button class="ghost" id="more">Add more songs</button></div>
     <p class="hint">Double-check goes down your list comparing neighbours (at least ${plural(n - 1, 'pick')}) and fixes any you disagree with.${H.length ? ' <button class="lnk" id="undoLast">Undo last pick</button>' : ''}</p></div>`);
-  $('dc').onclick = startCheck;
+  $('dc').onclick = startCheck; $('savePl2').onclick = () => openPlaylist();
   $('more').onclick = () => { $('panel').scrollIntoView({behavior:'smooth', block:'start'}); $('q').focus({preventScroll:true}); };
   if ($('undoLast')) $('undoLast').onclick = undo;
 }
@@ -430,6 +448,8 @@ function drawRank(){
   $('wait').innerHTML = waiting.map(id => S.items[id]).map(it => `<li>${mini(it)}${nameHtml(it, it.id === S.job?.id ? 'ranking now' : '')}
     <span class="ops">${delBtn(it)}</span></li>`).join('');
   $('dcheck').hidden = !(n >= 2 && !waiting.length && !S.check);
+  const pl = S.playlist;
+  $('plInfo').innerHTML = pl ? `Last saved to the Spotify playlist ${pl.url ? `<a href="${esc(pl.url)}" target="_blank" rel="noopener">${esc(pl.name)}</a>` : esc(pl.name)}${pl.at ? ' on ' + esc(new Date(pl.at).toLocaleDateString(undefined, {dateStyle:'medium'})) : ''}.` : '';
 }
 function drawPresets(){ $('presets').innerHTML = SOURCES.map((s,i) => `<button data-p="${i}">${s.label}${s.key && pages[s.key] ? ' · next 50' : ''}</button>`).join(''); }
 function drawRes(){
@@ -486,6 +506,76 @@ async function search(q){
   } catch (e) { if (!S) return drawLogin(e.message); status(e.message, true); }
 }
 
+/* ================= save as a Spotify playlist ================= */
+const trackUri = id => /^[A-Za-z0-9]{1,40}$/.test(id) ? 'spotify:track:' + id : '';
+const plStatus = (t, bad) => { $('plStatus').textContent = t; $('plStatus').className = 'status' + (bad ? ' bad' : ''); };
+function drawPlMode(mode){
+  const pl = S.playlist;
+  $('plMode').innerHTML = pl ? `<label class="chk"><input type="radio" name="plm" value="update"${mode !== 'new' ? ' checked' : ''}> Update “${esc(pl.name)}”</label>
+    <label class="chk"><input type="radio" name="plm" value="new"${mode === 'new' ? ' checked' : ''}> Make a new playlist</label>` : '';
+}
+function setPlButton(){
+  const ok = granted(PL_SCOPES);
+  $('plGo').textContent = ok ? 'Save to Spotify' : 'Continue to Spotify';
+  $('plAsk').hidden = ok;
+}
+function openPlaylist(o = {}, auto = false){
+  const n = S.order.length; if (!n) return snack('Rank a few songs first.');
+  const waiting = (S.job ? 1 : 0) + S.queue.length, pl = S.playlist;
+  $('plSub').textContent = `Your ${plural(n, 'ranked song')}, best first.` + (waiting ? ` The ${waiting} still waiting are left out.` : '');
+  drawPlMode(o.mode);
+  $('plName').value = o.name || pl?.name || 'My song ranking';
+  const tops = [10, 25, 50, 100].filter(c => c < n), want = Math.min(o.count || n, n);
+  $('plCount').innerHTML = tops.map(c => `<option value="${c}">Top ${c}</option>`).join('') + `<option value="${n}">All ${n}</option>`;
+  $('plCount').value = String(tops.includes(want) ? want : n);
+  $('plPublic').checked = !!(o.pub ?? pl?.pub);
+  plStatus(''); setPlButton();
+  if (!$('pl').open) $('pl').showModal();
+  if (auto) savePlaylist();
+}
+let saving = false;
+async function savePlaylist(){
+  if (saving || !S) return;
+  const o = {mode:document.querySelector('input[name=plm]:checked')?.value || 'new', name:$('plName').value.trim().slice(0, 100),
+    count:+$('plCount').value, pub:$('plPublic').checked};
+  if (!o.name) return plStatus('Give the playlist a name.', true);
+  // First time: Spotify has to allow this app to make playlists. Remember what to save, then come back.
+  if (!granted(PL_SCOPES)) { store.set('showdown.pending', {user:ME.id, opts:o}); return login(true); }
+  const uris = S.order.slice(0, o.count).map(trackUri).filter(Boolean);
+  if (!uris.length) return plStatus('None of these songs can go in a playlist.', true);
+  const k = KEY, date = new Date().toLocaleDateString(undefined, {dateStyle:'medium'});
+  const details = {name:o.name, public:o.pub, description:`My favourite songs, best first. Ranked with Song showdown, ${date}.`};
+  let pl = o.mode === 'update' ? S.playlist : null, fresh = false, done = 0;
+  saving = true; $('plGo').disabled = true; plStatus('Saving…');
+  try {
+    if (pl) {
+      try { await api(`/playlists/${pl.id}`, {method:'PUT', body:details}); }
+      catch (e) { if (e.status !== 404) throw e; pl = null; }          // gone from Spotify: make a new one
+    }
+    if (!pl) {
+      const j = await api('/me/playlists', {method:'POST', body:details});
+      if (!j?.id) throw new Error('Spotify didn’t make the playlist. Try again in a moment.');
+      pl = {id:j.id, url:safeUrl(j.external_urls?.spotify)}; fresh = true;
+    }
+    pl = {...pl, name:o.name, pub:o.pub, at:Date.now()};
+    if (KEY === k) { S.playlist = pl; save(); }
+    // Spotify takes 100 songs per request. On an existing playlist the first request replaces what was there.
+    for (let i = 0; i < uris.length; i += 100) {
+      const part = uris.slice(i, i + 100);
+      await api(`/playlists/${pl.id}/items`, {method:i === 0 && !fresh ? 'PUT' : 'POST', body:{uris:part}});
+      done += part.length; plStatus(`Saving… ${done} of ${uris.length} songs`);
+    }
+    $('pl').close();
+    if (S) draw();
+    snack(`Saved “${o.name}” to Spotify: ${plural(uris.length, 'song')}.`, pl.url ? {label:'Open it', fn:() => window.open(pl.url, '_blank', 'noopener')} : null);
+  } catch (e) {
+    if (!S) { $('pl').close(); return drawLogin(e.message); }
+    if (e instanceof ScopeError) { TOK.scope = ''; store.set('showdown.token', TOK); setPlButton(); return plStatus(e.message, true); }
+    if (fresh && S.playlist) drawPlMode('update');   // a retry finishes this playlist instead of making another
+    plStatus((done ? `Saved ${done} of ${uris.length} songs, then this went wrong: ` : '') + e.message, true);
+  } finally { saving = false; $('plGo').disabled = false; }
+}
+
 /* ================= events ================= */
 $('presets').onclick = e => { const b = e.target.closest('[data-p]'); if (b) runSource(+b.dataset.p); };
 $('sform').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) search(q); };
@@ -494,6 +584,10 @@ $('rank').onclick = e => { const b = e.target.closest('[data-del],[data-re]'); i
 $('wait').onclick = e => { const b = e.target.closest('[data-del]'); if (b) removeItem(b.dataset.del); };
 $('filter').oninput = drawRank;
 $('dcheck').onclick = startCheck;
+$('savePl').onclick = () => openPlaylist();
+$('plForm').onsubmit = e => { e.preventDefault(); savePlaylist(); };
+$('plCancel').onclick = () => { if (!saving) $('pl').close(); };
+$('pl').addEventListener('cancel', e => { if (saving) e.preventDefault(); });
 function twoTap(btn, fn){
   const label = btn.textContent; let armed = 0, t = 0;
   btn.onclick = () => {
@@ -536,7 +630,7 @@ $('import').onchange = async e => {
 };
 // Shortcuts avoid Space and the up/down arrows so the page still scrolls normally.
 document.addEventListener('keydown', e => {
-  if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!S || e.repeat || e.metaKey || e.ctrlKey || e.altKey || $('pl').open) return;
   if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const k = e.key.toLowerCase();
   if (k === 'z') return undo();
@@ -551,13 +645,22 @@ document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.targ
 /* ================= start ================= */
 async function start(){
   if (!clientId()) return drawSetup();
-  try { await handleRedirect(); } catch (e) { return drawLogin(e.message); }
+  // Set when the user left for Spotify to allow playlists; finish that save when they come back.
+  const pending = store.get('showdown.pending'); store.del('showdown.pending');
+  let back = false, note = '';
+  try { back = await handleRedirect(); }
+  catch (e) {
+    if (!TOK || !pending) return drawLogin(e.message);
+    note = e.message === 'Login was cancelled.' ? 'Playlist not saved: Spotify’s permission wasn’t given.' : e.message;
+  }
   if (!TOK) return drawLogin();
   try { ME = await api('/me'); }
   catch (e) { if (e instanceof NetError) return drawOffline(e.message); logout(); return drawLogin(e.message); }
   loadState();
   $('app').hidden = false;
   drawWho(); drawPresets(); draw();
+  if (note) snack(note);
+  if (back && pending?.user === ME.id && S.order.length) openPlaylist(pending.opts, granted(PL_SCOPES));
 }
 start();
 }

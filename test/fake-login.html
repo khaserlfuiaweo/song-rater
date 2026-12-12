@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake Spotify login</title>
+<style>
+body{font:17px/1.5 system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 18px;color:#111;background:#f4f4f4}
+.box{background:#fff;border:2px solid #111;border-radius:14px;padding:20px}
+button{font:inherit;min-height:44px;padding:0 20px;margin:6px 8px 0 0;border-radius:999px;border:2px solid #111;cursor:pointer;background:#fff}
+#ok{background:#1db954;border-color:#1db954;color:#111;font-weight:700}
+code{background:#eee;padding:1px 5px;border-radius:5px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Fake Spotify login</h1>
+  <p>This stands in for Spotify’s login page on the test page. Nothing here talks to Spotify.</p>
+  <p>The app asks for:</p>
+  <ul id="sc"></ul>
+  <button id="ok">Agree</button><button id="no">Cancel</button>
+</div>
+<script>
+const q = new URLSearchParams(location.search), state = q.get('state') || '';
+// Only ever send people back to a page on this same site.
+let back = '../test/';
+try { const u = new URL(q.get('redirect_uri') || '', location.href); if (u.origin === location.origin) back = u.href; } catch {}
+for (const s of (q.get('scope') || '').split(' ').filter(Boolean)) { const li = document.createElement('li'); const c = document.createElement('code'); c.textContent = s; li.append(c); document.getElementById('sc').append(li); }
+const go = p => { location.href = back.split('?')[0] + '?' + new URLSearchParams({...p, state}); };
+document.getElementById('ok').onclick = () => go({code:'fake:' + (q.get('scope') || '')});
+document.getElementById('no').onclick = () => go({error:'access_denied'});
+</script>
+</body>
+</html>

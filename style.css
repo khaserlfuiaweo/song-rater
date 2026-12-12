@@ -107,4 +107,13 @@ ol.rank li.none{display:block;color:var(--mute);font-size:14px}
 .foot button,.foot .btn{font-size:14px}
 .note{font-size:13px;color:var(--mute);margin:12px 0 0}
 footer p{font-size:13px;color:var(--mute);padding:18px 0 30px;margin:0}
+dialog.dlg{border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);padding:22px;width:min(460px,calc(100% - 24px));max-height:calc(100% - 24px)}
+dialog.dlg::backdrop{background:#0b0510b3}
+.dlg h3{margin:0 0 4px;font-size:22px;font-weight:800}
+.fld{display:grid;gap:6px;font-weight:600;margin:14px 0}
+.fld input,.fld select{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 12px;font:inherit;font-weight:400}
+.chk{display:flex;gap:10px;align-items:center;min-height:36px;cursor:pointer}
+.chk input{width:20px;height:20px;margin:0;accent-color:var(--acc)}
+.dlg .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:12px}
+.dlg .big{min-height:48px;font-size:16px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

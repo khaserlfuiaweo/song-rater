@@ -16,6 +16,11 @@ Then open <http://127.0.0.1:8000/test/>.
 Use the **Fake Spotify** box at the bottom left to switch scenarios
 (empty account, offline, rate limit and so on) or to reset the test data.
 
+Logging in, and allowing playlists the first time you save one, goes to a fake
+Spotify login page with **Agree** and **Cancel**. Saved playlists stay in the
+browser: to see them, open the browser console and run `__playlists()`.
+The `playlistfail` scenario makes a save fail after the first 100 songs.
+
 ## After changing index.html
 
 The test page is a copy of `index.html`. Rebuild it:
@@ -30,6 +35,8 @@ Changes to `app.js` and `style.css` need nothing: the test page uses the real fi
 
 - Rank a few songs with clicks and with the arrow keys; double-click a card (it should count once).
 - Undo, Can't decide, Later, Re-rank, Remove and its Undo.
+- Save as playlist: the first save (Agree and Cancel), saving again (it should
+  update the same playlist), and more than 100 songs.
 - Reload in the middle of ranking: it should carry on where you left off.
 - Each scenario in the Fake Spotify box shows a clear message, not a blank screen.
 - A phone-sized window has no sideways scrolling.

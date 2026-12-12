@@ -49,28 +49,36 @@ The ranking is binary insertion, not scores. State `S` (version 3):
 
 ## Spotify rules (they bite)
 
-- The app is in Development Mode: the owner needs Premium, and only the owner plus
-  5 users added under User Management in the Spotify dashboard can log in.
-- Since Feb 2026: no batch `GET /tracks` or `GET /albums`, no `popularity` field,
-  `/search` returns at most 10 results. Playlist endpoints may have changed too:
-  check the current Web API docs before building anything with playlists.
+- The app is on the Personal tier (called Development Mode before Dec 2026): the
+  owner needs Premium, and only the owner plus 5 users added under User Management
+  in the Spotify dashboard can log in.
+- Since Feb 2026: `/search` returns at most 10 results, and playlists use new paths:
+  create with `POST /me/playlists` (not `/users/{id}/playlists`), and add or replace
+  songs with `POST` / `PUT /playlists/{id}/items` (not `/tracks`), 100 songs per
+  request. Check the changelog at developer.spotify.com before adding endpoints:
+  Spotify changed things again in March, May, July and December 2026.
 - Redirect URIs must match exactly, including the trailing slash. Local ones must
   use `http://127.0.0.1:PORT/`, never `localhost`.
 - Refresh tokens rotate (each works once), so `refresh()` is single-flight.
-- Scopes: `user-top-read user-library-read user-read-recently-played`. A new
-  scope means every user has to log in again.
+- Scopes: `SCOPES` at login. The playlist scopes (`PL_SCOPES`) are asked for only
+  when someone first saves a playlist: `savePlaylist` stores what to save in
+  `showdown.pending`, sends them to Spotify with `login(true)`, and `start()`
+  finishes the save when they return. `TOK.scope` holds what Spotify granted.
+  Asking for any other new scope means users have to log in again.
 
 ## Testing
 
 `test/index.html` is the app with a fake Spotify (`test/mock.js`). No login needed.
-See `test/README.md`.
+See `test/README.md`. Logging in on the test page goes to `test/fake-login.html`:
+`mock.js` sets `window.SHOWDOWN_TEST.authorize`, which `app.js` uses instead of
+Spotify's login address. Fake playlists are in localStorage `mock.playlists`.
 
 ```bash
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
 Open http://127.0.0.1:8000/test/. The Fake Spotify box switches scenarios
-(normal, empty, forbidden, offline, ratelimit, rotate) and resets test data.
+(normal, empty, forbidden, offline, ratelimit, rotate, playlistfail) and resets test data.
 The test page stores its data as `test:showdown.*`, apart from the real app's.
 
 - After editing `index.html`, run `sh test/make-page.sh` to rebuild the test page.
